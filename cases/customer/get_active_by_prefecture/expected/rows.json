@@ -1,0 +1,4 @@
+[
+  { "customer_id": 1, "customer_name": "山田 太郎", "prefecture": "東京都" },
+  { "customer_id": 2, "customer_name": "佐藤 花子", "prefecture": "東京都" }
+]

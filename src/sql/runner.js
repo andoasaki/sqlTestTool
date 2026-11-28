@@ -1,0 +1,475 @@
+import sql from 'mssql';
+import path from 'node:path';
+import { existsSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
+import {
+  SqlcaseError,
+  quoteIdent,
+  readTextFile,
+  sanitizeDbName,
+  shortHash,
+  toPosixPath,
+} from '../util.js';
+import { splitBatches } from './splitter.js';
+import { normalizeRecordset } from '../case/normalize.js';
+
+/** @typedef {import('../types.js').Config} Config */
+/** @typedef {import('../types.js').CaseSpec} CaseSpec */
+
+/**
+ * SQL ファイル 1 つ分（GO で分割済み）。
+ * @typedef {{ file: string, batches: { sql: string, startLine: number }[] }} SqlFile
+ */
+
+/**
+ * @param {string} dir
+ * @returns {Promise<SqlFile[]>}
+ */
+export async function loadSqlDirectory(dir) {
+  if (!dir) return [];
+  if (!existsSync(dir)) {
+    throw new SqlcaseError(`SQL ディレクトリが見つかりません: ${dir}`, {
+      hint: 'sqlcase.config.yaml の paths.schema / paths.seed を確認してください（不要なら null）。',
+    });
+  }
+
+  const entries = await readdir(dir, { withFileTypes: true });
+  const names = entries
+    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.sql'))
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+
+  /** @type {SqlFile[]} */
+  const files = [];
+  for (const name of names) {
+    const file = path.join(dir, name);
+    const text = await readTextFile(file);
+    files.push({ file, batches: splitBatches(text) });
+  }
+  return files;
+}
+
+/**
+ * DB を作り直して schema / seed を適用します。
+ * プールは内部で閉じるので、呼び出し側は保持しません。
+ *
+ * @param {Config} config
+ * @param {{
+ *   schemaFiles: SqlFile[],
+ *   seedFiles: SqlFile[],
+ *   reset?: boolean,
+ *   onRetry?: (attempt: number, error: unknown) => void,
+ * }} options
+ * @returns {Promise<void>}
+ */
+export async function prepareDatabase(config, options) {
+  const reset = options.reset !== false;
+
+  if (reset && config.connection.createDatabase) {
+    const masterPool = await connectPool(config, 'master', { onRetry: options.onRetry });
+    try {
+      await dropDatabase(masterPool, config.connection.database);
+      await masterPool
+        .request()
+        .batch(`CREATE DATABASE ${quoteIdent(config.connection.database)}`);
+    } finally {
+      await safeClose(masterPool);
+    }
+  }
+
+  const pool = await connectPool(config, config.connection.database, { onRetry: options.onRetry });
+  try {
+    if (reset) {
+      await applySqlFiles(pool, options.schemaFiles);
+      await applySqlFiles(pool, options.seedFiles);
+    }
+  } finally {
+    await safeClose(pool);
+  }
+}
+
+/**
+ * 1 ケースを実行し、結果セットを正規化して返します。
+ * ケースごとに接続を作り直すため、`session` の SET が他のケースに漏れません。
+ *
+ * @param {{
+ *   config: Config,
+ *   spec: CaseSpec,
+ *   schemaFiles: SqlFile[],
+ *   seedFiles: SqlFile[],
+ * }} input
+ * @returns {Promise<{
+ *   rows: Array<Record<string, unknown>>,
+ *   names: string[],
+ *   kinds: Record<string, import('../case/normalize.js').ColumnKind>,
+ *   columns: Record<string, import('../types.js').ColumnMeta>,
+ *   durationMs: number,
+ * }>}
+ */
+export async function runCase({ config, spec, schemaFiles, seedFiles }) {
+  if (spec.isolation === 'database') {
+    return runCaseInFreshDatabase({ config, spec, schemaFiles, seedFiles });
+  }
+
+  const pool = await connectPool(config, config.connection.database, {
+    requestTimeout: spec.timeoutMs,
+    waitTimeoutMs: caseConnectWait(config),
+  });
+
+  try {
+    return await runCaseInTransaction({ pool, spec });
+  } finally {
+    await safeClose(pool);
+  }
+}
+
+/**
+ * @param {Config} config
+ */
+function caseConnectWait(config) {
+  return Math.min(config.docker.waitTimeoutMs, 15_000);
+}
+
+/**
+ * @param {{ pool: import('mssql').ConnectionPool, spec: CaseSpec }} input
+ */
+async function runCaseInTransaction({ pool, spec }) {
+  const started = performance.now();
+  const transaction = new sql.Transaction(pool);
+
+  try {
+    await transaction.begin();
+  } catch (error) {
+    throw annotateSqlError(error, spec.queryPath, 1);
+  }
+
+  try {
+    for (const statement of spec.session) {
+      const request = transaction.request();
+      try {
+        await request.batch(statement);
+      } catch (error) {
+        throw annotateSqlError(error, spec.queryPath, 1);
+      }
+    }
+
+    if (spec.setupSql && spec.setupPath) {
+      await applyBatches(transaction, splitBatches(spec.setupSql), { file: spec.setupPath });
+    }
+
+    const { recordset, columns } = await executeQuery(transaction, spec);
+    const normalized = normalizeRecordset(recordset, columns, { exclude: spec.compare.exclude });
+
+    return {
+      rows: normalized.rows,
+      names: normalized.names,
+      kinds: normalized.kinds,
+      columns,
+      durationMs: performance.now() - started,
+    };
+  } finally {
+    await safeRollback(transaction);
+  }
+}
+
+/**
+ * ケース専用の DB を作って実行し、終了後に削除します。
+ * COMMIT する SQL や DDL を含むケース向け。
+ *
+ * @param {{
+ *   config: Config,
+ *   spec: CaseSpec,
+ *   schemaFiles: SqlFile[],
+ *   seedFiles: SqlFile[],
+ * }} input
+ */
+async function runCaseInFreshDatabase({ config, spec, schemaFiles, seedFiles }) {
+  if (!config.connection.createDatabase) {
+    throw new SqlcaseError(
+      `${spec.id}: isolation: database は connection.createDatabase: false では使えません`,
+    );
+  }
+
+  const started = performance.now();
+  const base = sanitizeDbName(`${config.connection.database}_case_${spec.id}`, 110);
+  const dbName = `${base}_${shortHash(spec.id, 8)}`;
+
+  const masterPool = await connectPool(config, 'master', { waitTimeoutMs: caseConnectWait(config) });
+  let casePool = null;
+
+  try {
+    await dropDatabase(masterPool, dbName);
+    await masterPool.request().batch(`CREATE DATABASE ${quoteIdent(dbName)}`);
+    casePool = await connectPool(config, dbName, {
+      requestTimeout: spec.timeoutMs,
+      waitTimeoutMs: caseConnectWait(config),
+    });
+
+    await applySqlFiles(casePool, schemaFiles);
+    await applySqlFiles(casePool, seedFiles);
+
+    for (const statement of spec.session) {
+      const request = casePool.request();
+      await request.batch(statement);
+    }
+
+    if (spec.setupSql && spec.setupPath) {
+      await applyBatches(casePool, splitBatches(spec.setupSql), { file: spec.setupPath });
+    }
+
+    const { recordset, columns } = await executeQuery(casePool, spec);
+    const normalized = normalizeRecordset(recordset, columns, { exclude: spec.compare.exclude });
+
+    return {
+      rows: normalized.rows,
+      names: normalized.names,
+      kinds: normalized.kinds,
+      columns,
+      durationMs: performance.now() - started,
+    };
+  } finally {
+    if (casePool) await safeClose(casePool);
+    await dropDatabase(masterPool, dbName).catch(() => {});
+    await safeClose(masterPool);
+  }
+}
+
+/**
+ * @param {import('mssql').ConnectionPool | import('mssql').Transaction} target
+ * @param {CaseSpec} spec
+ */
+async function executeQuery(target, spec) {
+  const request = target.request();
+
+  for (const param of spec.params) {
+    if (param.type) request.input(param.name, param.type, param.value);
+    else request.input(param.name, param.value);
+  }
+
+  /** @type {import('mssql').IResult<Record<string, unknown>>} */
+  let result;
+  try {
+    result = await request.query(spec.querySql);
+  } catch (error) {
+    throw annotateSqlError(error, spec.queryPath, 1);
+  }
+
+  const recordsets = /** @type {Array<Array<Record<string, unknown>>>} */ (result.recordsets ?? []);
+
+  if (recordsets.length === 0) {
+    throw new SqlcaseError(`${spec.id}: 結果セットが返りませんでした`, {
+      hint: 'v1 は SELECT（結果を返すクエリ）のみ対応しています。',
+    });
+  }
+  if (recordsets.length > 1) {
+    throw new SqlcaseError(`${spec.id}: 結果セットが ${recordsets.length} 個返りました`, {
+      hint: 'v1 は 1 クエリ = 1 結果セットのみ対応しています。',
+    });
+  }
+
+  const recordset = recordsets[0];
+  /** @type {Record<string, import('../types.js').ColumnMeta>} */
+  const columns = /** @type {any} */ (recordset).columns ?? {};
+
+  return { recordset, columns };
+}
+
+/**
+ * @param {import('mssql').ConnectionPool | import('mssql').Transaction} target
+ * @param {SqlFile[]} files
+ */
+export async function applySqlFiles(target, files) {
+  for (const file of files) {
+    await applyBatches(target, file.batches, { file: file.file });
+  }
+}
+
+/**
+ * @param {import('mssql').ConnectionPool | import('mssql').Transaction} target
+ * @param {{ sql: string, startLine: number }[]} batches
+ * @param {{ file: string }} options
+ */
+async function applyBatches(target, batches, options) {
+  for (const batch of batches) {
+    const request = target.request();
+    try {
+      await request.batch(batch.sql);
+    } catch (error) {
+      throw annotateSqlError(error, options.file, batch.startLine);
+    }
+  }
+}
+
+/**
+ * @param {Config} config
+ * @param {string} database
+ * @param {{
+ *   onRetry?: (attempt: number, error: unknown) => void,
+ *   requestTimeout?: number,
+ *   waitTimeoutMs?: number,
+ * }} [options]
+ */
+export async function connectPool(config, database, options = {}) {
+  const { connection } = config;
+  const poolConfig = {
+    server: connection.server,
+    port: connection.port,
+    user: connection.user,
+    password: connection.password,
+    database,
+    connectionTimeout: 15_000,
+    requestTimeout: options.requestTimeout ?? config.defaults.timeoutMs,
+    // 逐次実行なので 1 接続で十分。セッション設定（SET）の意図しない分散も防げます。
+    pool: { max: 1, min: 0, idleTimeoutMillis: 30_000 },
+    options: {
+      encrypt: connection.options.encrypt,
+      trustServerCertificate: connection.options.trustServerCertificate,
+      enableArithAbort: true,
+      useUTC: true,
+    },
+  };
+
+  const deadline = Date.now() + (options.waitTimeoutMs ?? config.docker.waitTimeoutMs);
+  let attempt = 0;
+  /** @type {unknown} */
+  let lastError;
+
+  for (;;) {
+    attempt += 1;
+    const pool = new sql.ConnectionPool(poolConfig);
+    try {
+      await pool.connect();
+      return pool;
+    } catch (error) {
+      lastError = error;
+      await safeClose(pool);
+
+      if (isFatalConnectionError(error) || Date.now() >= deadline) break;
+      options.onRetry?.(attempt, error);
+      await sleep(1000);
+    }
+  }
+
+  throw describeConnectionFailure(lastError, config, database);
+}
+
+/**
+ * @param {unknown} error
+ */
+function isFatalConnectionError(error) {
+  const code = /** @type {{ code?: string }} */ (error)?.code;
+  return code === 'ELOGIN' || code === 'EINSTLOOKUP';
+}
+
+/**
+ * @param {unknown} error
+ * @param {Config} config
+ * @param {string} database
+ */
+function describeConnectionFailure(error, config, database) {
+  const code = /** @type {{ code?: string, message?: string }} */ (error)?.code;
+  const detail = error instanceof Error ? error.message : String(error);
+
+  if (code === 'ELOGIN') {
+    return new SqlcaseError(
+      `SQL Server にログインできませんでした（${config.connection.user}）\n${detail}`,
+      {
+        cause: error,
+        hint:
+          '.env の SQLCASE_SA_PASSWORD が compose.yaml の MSSQL_SA_PASSWORD と一致しているか確認してください。' +
+          'パスワードを変更した場合は `docker compose down -v` でボリュームを削除してから再起動してください。',
+      },
+    );
+  }
+
+  return new SqlcaseError(
+    `SQL Server に接続できませんでした: ${config.connection.server}:${config.connection.port} / ${database}\n${detail}`,
+    {
+      cause: error,
+      hint:
+        'Docker のコンテナが起動しているか確認してください（`sqlcase up`）。' +
+        'Apple Silicon で公式イメージを使う場合は Rosetta エミュレーションが必要で、初回起動に 1〜2 分かかります。',
+    },
+  );
+}
+
+/**
+ * @param {import('mssql').ConnectionPool} masterPool
+ * @param {string} name
+ */
+async function dropDatabase(masterPool, name) {
+  const literal = name.replaceAll("'", "''");
+  await masterPool.request().batch(`
+IF DB_ID(N'${literal}') IS NOT NULL
+BEGIN
+  ALTER DATABASE ${quoteIdent(name)} SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+  DROP DATABASE ${quoteIdent(name)};
+END
+`);
+}
+
+/**
+ * @param {import('mssql').Transaction} transaction
+ */
+async function safeRollback(transaction) {
+  try {
+    await transaction.rollback();
+  } catch {
+    // すでにロールバック済み・接続断など。ここでの失敗は無視します。
+  }
+}
+
+/**
+ * @param {import('mssql').ConnectionPool} pool
+ */
+async function safeClose(pool) {
+  try {
+    await pool.close();
+  } catch {
+    // 接続に失敗したプールの close は失敗することがあります。
+  }
+}
+
+/**
+ * SQL Server のエラーに行番号を付けます。
+ * @param {unknown} error
+ * @param {string} file
+ * @param {number} startLine
+ */
+function annotateSqlError(error, file, startLine) {
+  if (error && typeof error === 'object' && !/** @type {any} */ (error).sqlcase) {
+    const rawLine = Number(/** @type {any} */ (error).lineNumber);
+    const line = Number.isFinite(rawLine) && rawLine > 0 ? startLine + rawLine - 1 : startLine;
+    /** @type {any} */ (error).sqlcase = { file, line };
+  }
+  return error;
+}
+
+/**
+ * レポート用に SQL エラーを 1 行にまとめます。
+ * @param {unknown} error
+ */
+export function describeSqlError(error) {
+  if (!(error instanceof Error)) return String(error);
+  const anyError = /** @type {any} */ (error);
+  const code = typeof anyError.number === 'number' ? `SQL Server エラー ${anyError.number}` : null;
+  const severity = typeof anyError.class === 'number' ? ` (重大度 ${anyError.class})` : '';
+  const state = typeof anyError.state === 'number' ? `, 状態 ${anyError.state}` : '';
+  const location = anyError.sqlcase
+    ? `${toPosixPath(path.relative(process.cwd(), anyError.sqlcase.file))}:${anyError.sqlcase.line}`
+    : null;
+
+  const parts = [
+    code ? `${code}${severity}${state}` : null,
+    error.message.trim(),
+    location ? `at ${location}` : null,
+  ];
+  return parts.filter(Boolean).join('\n');
+}
+
+/**
+ * @param {number} ms
+ */
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

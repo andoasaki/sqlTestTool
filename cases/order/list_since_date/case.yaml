@@ -1,0 +1,13 @@
+name: 指定日以降の注文を取得できる
+tags: [order, select, date]
+
+params:
+  from:
+    type: DateTime2(0)
+    value: "2026-01-01T00:00:00"
+
+compare:
+  ordered: true
+
+expect:
+  rows: expected/rows.json

@@ -1,0 +1,14 @@
+name: 有効な顧客を都道府県で絞り込める
+tags: [customer, select]
+
+params:
+  prefecture:
+    type: NVarChar(20)
+    value: 東京都
+
+compare:
+  ordered: true
+
+expect:
+  rowCount: 2
+  rows: expected/rows.json

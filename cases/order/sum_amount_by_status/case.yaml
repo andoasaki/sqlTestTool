@@ -1,0 +1,8 @@
+name: ステータス別の注文件数と合計金額を集計できる
+tags: [order, aggregate]
+
+compare:
+  ordered: true
+
+expect:
+  rows: expected/rows.json

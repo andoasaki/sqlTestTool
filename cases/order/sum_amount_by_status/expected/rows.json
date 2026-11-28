@@ -1,0 +1,6 @@
+[
+  { "status_code": "PENDING", "status_name": "未払い", "order_count": 1, "total_amount": 800.00 },
+  { "status_code": "PAID", "status_name": "支払済み", "order_count": 3, "total_amount": 2200.50 },
+  { "status_code": "SHIPPED", "status_name": "出荷済み", "order_count": 1, "total_amount": 4500.00 },
+  { "status_code": "CANCELLED", "status_name": "キャンセル", "order_count": 0, "total_amount": null }
+]

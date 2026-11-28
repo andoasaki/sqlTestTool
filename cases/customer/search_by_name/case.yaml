@@ -1,0 +1,13 @@
+name: 顧客名の部分一致で検索できる
+tags: [customer, select]
+
+params:
+  keyword:
+    type: NVarChar(100)
+    value: 佐藤
+
+compare:
+  ordered: true
+
+expect:
+  rows: expected/rows.json

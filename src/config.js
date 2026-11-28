@@ -1,0 +1,276 @@
+import path from 'node:path';
+import process from 'node:process';
+import { existsSync } from 'node:fs';
+import YAML from 'yaml';
+import { SqlcaseError, isPlainObject, parseDotEnv, readTextFile } from './util.js';
+
+const ENV_PATTERN = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
+const DEFAULT_CONFIG_NAME = 'sqlcase.config.yaml';
+
+/**
+ * `.env` を process.env に読み込みます（既存の環境変数は上書きしません）。
+ * @param {string} dir
+ */
+export function loadDotEnv(dir) {
+  const file = path.join(dir, '.env');
+  if (!existsSync(file)) return;
+
+  if (typeof process.loadEnvFile === 'function') {
+    try {
+      process.loadEnvFile(file);
+    } catch (error) {
+      throw new SqlcaseError(`.env を読み込めません: ${file}`, { cause: error });
+    }
+    return;
+  }
+
+  for (const [key, value] of Object.entries(parseDotEnv(file))) {
+    if (!Object.hasOwn(process.env, key)) process.env[key] = value;
+  }
+}
+
+/**
+ * @param {string} cwd
+ * @param {string | undefined} explicit
+ */
+export function resolveConfigPath(cwd, explicit) {
+  const candidate = explicit ?? process.env.SQLCASE_CONFIG ?? DEFAULT_CONFIG_NAME;
+  return path.resolve(cwd, candidate);
+}
+
+/**
+ * @param {{ cwd?: string, configPath?: string }} [options]
+ * @returns {Promise<import('./types.js').Config>}
+ */
+export async function loadConfig(options = {}) {
+  const cwd = path.resolve(options.cwd ?? process.cwd());
+  loadDotEnv(cwd);
+
+  const configPath = resolveConfigPath(cwd, options.configPath);
+  if (!existsSync(configPath)) {
+    throw new SqlcaseError(`設定ファイルが見つかりません: ${configPath}`, {
+      hint:
+        options.configPath === undefined && !process.env.SQLCASE_CONFIG
+          ? 'カレントディレクトリに sqlcase.config.yaml を置くか、--config で指定してください。'
+          : undefined,
+    });
+  }
+
+  // 設定ファイルと同じ場所に .env がある場合はそちらも読みます。
+  const configDir = path.dirname(configPath);
+  if (configDir !== cwd) loadDotEnv(configDir);
+
+  const text = await readTextFile(configPath);
+  /** @type {unknown} */
+  let parsed;
+  try {
+    parsed = YAML.parse(text);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new SqlcaseError(`設定ファイルの YAML を解析できません: ${configPath}\n${message}`, {
+      cause: error,
+    });
+  }
+
+  const raw = expandEnvDeep(parsed ?? {}, '');
+  if (!isPlainObject(raw)) {
+    throw new SqlcaseError(`設定ファイルのトップレベルはマップである必要があります: ${configPath}`);
+  }
+
+  const dockerRaw = asObject(raw.docker, 'docker');
+  const docker = {
+    composeFile: resolveFrom(
+      configDir,
+      asString(dockerRaw.composeFile, 'docker.composeFile', './compose.yaml'),
+    ),
+    service: asString(dockerRaw.service, 'docker.service', 'sqlserver'),
+    image: asString(dockerRaw.image, 'docker.image', 'mcr.microsoft.com/mssql/server:2022-latest'),
+    platform: asString(dockerRaw.platform, 'docker.platform', 'linux/amd64'),
+    pid: asString(dockerRaw.pid, 'docker.pid', 'Developer'),
+    autoStart: asBoolean(dockerRaw.autoStart, 'docker.autoStart', true),
+    waitTimeoutMs: asPositiveNumber(dockerRaw.waitTimeoutMs, 'docker.waitTimeoutMs', 180_000),
+  };
+
+  const connectionRaw = asObject(raw.connection, 'connection');
+  const optionsRaw = asObject(connectionRaw.options, 'connection.options');
+  const connection = {
+    server: asString(connectionRaw.server, 'connection.server', 'localhost'),
+    port: asPort(connectionRaw.port, 'connection.port', 1433),
+    user: asString(connectionRaw.user, 'connection.user', 'sa'),
+    password: asString(connectionRaw.password, 'connection.password', ''),
+    database: asString(connectionRaw.database, 'connection.database', 'sqlcase_work'),
+    createDatabase: asBoolean(connectionRaw.createDatabase, 'connection.createDatabase', true),
+    options: {
+      encrypt: asBoolean(optionsRaw.encrypt, 'connection.options.encrypt', true),
+      trustServerCertificate: asBoolean(
+        optionsRaw.trustServerCertificate,
+        'connection.options.trustServerCertificate',
+        true,
+      ),
+    },
+  };
+
+  if (!connection.password) {
+    throw new SqlcaseError('connection.password が空です', {
+      hint: '.env の SQLCASE_SA_PASSWORD を設定してください。',
+    });
+  }
+
+  const pathsRaw = asObject(raw.paths, 'paths');
+  const paths = {
+    schema: asOptionalPath(pathsRaw.schema, 'paths.schema', configDir, './db/schema'),
+    seed: asOptionalPath(pathsRaw.seed, 'paths.seed', configDir, './db/seed'),
+    cases: resolveFrom(configDir, asString(pathsRaw.cases, 'paths.cases', './cases')),
+  };
+
+  const defaultsRaw = asObject(raw.defaults, 'defaults');
+  const isolation = asString(defaultsRaw.isolation, 'defaults.isolation', 'transaction');
+  if (isolation !== 'transaction' && isolation !== 'database') {
+    throw new SqlcaseError(
+      `defaults.isolation は "transaction" か "database" を指定してください（指定値: ${isolation}）`,
+    );
+  }
+
+  const defaults = {
+    isolation: /** @type {import('./types.js').IsolationMode} */ (isolation),
+    timeoutMs: asPositiveNumber(defaultsRaw.timeoutMs, 'defaults.timeoutMs', 30_000),
+    ordered: asBoolean(defaultsRaw.ordered, 'defaults.ordered', false),
+    strictColumns: asBoolean(defaultsRaw.strictColumns, 'defaults.strictColumns', true),
+    tolerance: asNonNegativeNumber(defaultsRaw.tolerance, 'defaults.tolerance', 0),
+  };
+
+  return { path: configPath, dir: configDir, docker, connection, paths, defaults };
+}
+
+/**
+ * @param {string} configDir
+ * @param {string} value
+ */
+function resolveFrom(configDir, value) {
+  return path.isAbsolute(value) ? value : path.resolve(configDir, value);
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} location
+ * @param {string} configDir
+ * @param {string} fallback
+ * @returns {string | null}
+ */
+function asOptionalPath(value, location, configDir, fallback) {
+  if (value === null || value === '') return null;
+  return resolveFrom(configDir, asString(value, location, fallback));
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} location
+ * @returns {Record<string, unknown>}
+ */
+function asObject(value, location) {
+  if (value === undefined || value === null) return {};
+  if (!isPlainObject(value)) {
+    throw new SqlcaseError(`${location} はマップで指定してください`);
+  }
+  return value;
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} location
+ * @param {string} fallback
+ */
+function asString(value, location, fallback) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== 'string') {
+    throw new SqlcaseError(`${location} は文字列で指定してください（指定値: ${String(value)}）`);
+  }
+  return value;
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} location
+ * @param {boolean} fallback
+ */
+function asBoolean(value, location, fallback) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== 'boolean') {
+    throw new SqlcaseError(`${location} は true / false で指定してください（指定値: ${String(value)}）`);
+  }
+  return value;
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} location
+ * @param {number} fallback
+ */
+function asPositiveNumber(value, location, fallback) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new SqlcaseError(`${location} は正の数値で指定してください（指定値: ${String(value)}）`);
+  }
+  return value;
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} location
+ * @param {number} fallback
+ */
+function asNonNegativeNumber(value, location, fallback) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new SqlcaseError(`${location} は 0 以上の数値で指定してください（指定値: ${String(value)}）`);
+  }
+  return value;
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} location
+ * @param {number} fallback
+ */
+function asPort(value, location, fallback) {
+  if (value === undefined || value === null) return fallback;
+  const num = typeof value === 'string' ? Number(value) : value;
+  if (typeof num !== 'number' || !Number.isInteger(num) || num < 1 || num > 65_535) {
+    throw new SqlcaseError(`${location} は 1〜65535 の整数で指定してください（指定値: ${String(value)}）`);
+  }
+  return num;
+}
+
+/**
+ * 文字列中の ${VAR} / ${VAR:-default} を環境変数で展開します。
+ * @param {unknown} value
+ * @param {string} location
+ * @returns {unknown}
+ */
+function expandEnvDeep(value, location) {
+  if (typeof value === 'string') return expandEnvString(value, location);
+  if (Array.isArray(value)) return value.map((item, index) => expandEnvDeep(item, `${location}[${index}]`));
+  if (isPlainObject(value)) {
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    for (const [key, item] of Object.entries(value)) {
+      out[key] = expandEnvDeep(item, location ? `${location}.${key}` : key);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * @param {string} value
+ * @param {string} location
+ */
+function expandEnvString(value, location) {
+  return value.replace(ENV_PATTERN, (match, name, fallback) => {
+    if (Object.hasOwn(process.env, name)) return process.env[name] ?? '';
+    if (fallback !== undefined) return fallback;
+    throw new SqlcaseError(`環境変数 ${name} が未設定です${location ? `（${location}）` : ''}`, {
+      hint: `.env に ${name}=... を追加するか、シェルで export してください。`,
+    });
+  });
+}

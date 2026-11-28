@@ -1,0 +1,39 @@
+# sqlcase の設定ファイル。
+# パスはこのファイルの場所を基準に解決されます。
+# 値の中の ${VAR} / ${VAR:-default} は環境変数（.env を含む）で展開されます。
+
+docker:
+  composeFile: ./compose.yaml
+  service: sqlserver
+  image: ${SQLCASE_IMAGE:-mcr.microsoft.com/mssql/server:2022-latest}
+  platform: ${SQLCASE_PLATFORM:-linux/amd64}
+  pid: ${SQLCASE_MSSQL_PID:-Developer}
+  autoStart: true
+  waitTimeoutMs: 180000
+
+connection:
+  server: ${SQLCASE_SERVER:-localhost}
+  port: ${SQLCASE_PORT:-14333}
+  user: ${SQLCASE_USER:-sa}
+  password: ${SQLCASE_SA_PASSWORD:-Str0ng!Passw0rd#2026}
+  database: ${SQLCASE_DB:-sqlcase_work}
+  # false にすると DB を作り直さず、既存の database をそのまま使います
+  # （Azure SQL など CREATE DATABASE 権限がない環境向け。--no-reset と併用）
+  createDatabase: true
+  options:
+    encrypt: true
+    trustServerCertificate: true
+
+paths:
+  schema: ./db/schema
+  seed: ./db/seed
+  cases: ./cases
+
+defaults:
+  # transaction: ケースごとに BEGIN TRAN → ROLLBACK（高速）
+  # database:    ケースごとに専用 DB を作成して破棄（COMMIT/DDL 系向け）
+  isolation: transaction
+  timeoutMs: 30000
+  ordered: false
+  strictColumns: true
+  tolerance: 0

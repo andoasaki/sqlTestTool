@@ -1,0 +1,5 @@
+[
+  { "line_no": 1, "product_name": "ノートPC", "quantity": 1, "unit_price": 120000.00, "line_amount": 120000.00 },
+  { "line_no": 2, "product_name": "マウス", "quantity": 2, "unit_price": 2500.00, "line_amount": 5000.00 },
+  { "line_no": 3, "product_name": "ケーブル", "quantity": 3, "unit_price": 800.50, "line_amount": 2401.50 }
+]

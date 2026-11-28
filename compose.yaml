@@ -1,0 +1,35 @@
+name: sqlcase
+
+services:
+  sqlserver:
+    image: ${SQLCASE_IMAGE:-mcr.microsoft.com/mssql/server:2022-latest}
+    # Apple Silicon では公式イメージ（amd64）を Rosetta で動かします。
+    # Azure SQL Edge を使う場合は SQLCASE_PLATFORM=linux/arm64 を指定してください。
+    platform: ${SQLCASE_PLATFORM:-linux/amd64}
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: ${SQLCASE_MSSQL_PID:-Developer}
+      MSSQL_SA_PASSWORD: ${SQLCASE_SA_PASSWORD:-Str0ng!Passw0rd#2026}
+    ports:
+      - "${SQLCASE_PORT:-14333}:1433"
+    volumes:
+      - mssql-data:/var/opt/mssql
+    healthcheck:
+      # sqlcmd が入っていないイメージ（Azure SQL Edge）では TCP 接続だけ確認します。
+      test:
+        - CMD-SHELL
+        - |
+          if [ -x /opt/mssql-tools18/bin/sqlcmd ]; then
+            /opt/mssql-tools18/bin/sqlcmd -S 127.0.0.1 -U sa -P "$$MSSQL_SA_PASSWORD" -C -b -Q "SELECT 1" > /dev/null
+          elif [ -x /opt/mssql-tools/bin/sqlcmd ]; then
+            /opt/mssql-tools/bin/sqlcmd -S 127.0.0.1 -U sa -P "$$MSSQL_SA_PASSWORD" -b -Q "SELECT 1" > /dev/null
+          else
+            bash -c 'exec 3<>/dev/tcp/127.0.0.1/1433'
+          fi
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 90s
+
+volumes:
+  mssql-data:

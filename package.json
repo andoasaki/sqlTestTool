@@ -1,0 +1,25 @@
+{
+  "name": "sqlcase",
+  "version": "0.1.0",
+  "description": "Docker 上の SQL Server に対して、フォルダに置いたケースで SQL をテストするツール",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "sqlcase": "./src/cli.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test",
+    "sqlcase": "node src/cli.js",
+    "e2e": "node src/cli.js run"
+  },
+  "dependencies": {
+    "mssql": "^11.0.1",
+    "yaml": "^2.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0"
+  }
+}

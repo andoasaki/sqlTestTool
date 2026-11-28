@@ -1,0 +1,14 @@
+name: 注文IDで明細を取得し金額を計算できる
+tags: [order, select]
+
+params:
+  orderId:
+    type: Int
+    value: 2001
+
+compare:
+  ordered: true
+
+expect:
+  rowCount: 3
+  rows: expected/rows.json

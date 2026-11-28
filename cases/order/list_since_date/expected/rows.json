@@ -1,0 +1,5 @@
+[
+  { "order_id": 3002, "order_date": "2026-01-05", "total_amount": 2000.00 },
+  { "order_id": 3003, "order_date": "2026-01-06", "total_amount": 3000.00 },
+  { "order_id": 3004, "order_date": "2026-02-01", "total_amount": 4000.00 }
+]

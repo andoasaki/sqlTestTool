@@ -1,0 +1,14 @@
+name: 有効な東京の顧客は2件（アサーション形式）
+tags: [customer, assertion]
+
+compare:
+  ordered: true
+
+expect:
+  rowCount: 2
+  columns: [customer_id, customer_name]
+  contains:
+    - { customer_id: 1 }
+    - { customer_name: 佐藤 花子 }
+  notContains:
+    - { customer_id: 4 }
