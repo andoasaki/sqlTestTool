@@ -54,6 +54,8 @@ test('設定を読み込み、パスと既定値を解決する', async (t) => {
   assert.equal(config.paths.dacpac, path.join(dir, 'db', 'schema.dacpac'));
   assert.equal(config.paths.seed, null);
   assert.equal(config.paths.cases, path.join(dir, 'cases'));
+  assert.equal(config.sqlcmd.enabled, true);
+  assert.deepEqual(config.sqlcmd.variables, {});
   assert.equal(config.dacpac.sqlPackage, 'sqlpackage');
   assert.equal(config.dacpac.dropObjectsNotInSource, false);
   assert.equal(config.dacpac.blockOnPossibleDataLoss, true);
@@ -183,4 +185,44 @@ test('dacpac.variables がマップでなければエラー', async (t) => {
   );
 
   await assert.rejects(() => loadConfig({ cwd: dir }), /dacpac\.variables/);
+});
+
+test('sqlcmd の設定を読み込む', async (t) => {
+  const dir = await tempDir(t);
+  process.env.TEST_SQLCASE_PW = 'secret';
+  t.after(() => {
+    delete process.env.TEST_SQLCASE_PW;
+  });
+
+  await writeFile(
+    path.join(dir, 'sqlcase.config.yaml'),
+    [
+      'connection:',
+      '  password: ${TEST_SQLCASE_PW}',
+      'sqlcmd:',
+      '  enabled: false',
+      '  variables:',
+      '    SchemaName: dbo',
+      '    Build: 42',
+    ].join('\n'),
+  );
+
+  const config = await loadConfig({ cwd: dir });
+  assert.equal(config.sqlcmd.enabled, false);
+  assert.deepEqual(config.sqlcmd.variables, { SchemaName: 'dbo', Build: '42' });
+});
+
+test('sqlcmd.variables の変数名が不正ならエラー', async (t) => {
+  const dir = await tempDir(t);
+  process.env.TEST_SQLCASE_PW = 'secret';
+  t.after(() => {
+    delete process.env.TEST_SQLCASE_PW;
+  });
+
+  await writeFile(
+    path.join(dir, 'sqlcase.config.yaml'),
+    'connection:\n  password: ${TEST_SQLCASE_PW}\nsqlcmd:\n  variables:\n    1bad: x\n',
+  );
+
+  await assert.rejects(() => loadConfig({ cwd: dir }), /sqlcmd\.variables\.1bad/);
 });

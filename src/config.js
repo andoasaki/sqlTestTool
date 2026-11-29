@@ -132,6 +132,12 @@ export async function loadConfig(options = {}) {
     ),
   };
 
+  const sqlcmdRaw = asObject(raw.sqlcmd, 'sqlcmd');
+  const sqlcmd = {
+    enabled: asBoolean(sqlcmdRaw.enabled, 'sqlcmd.enabled', true),
+    variables: asStringMap(sqlcmdRaw.variables, 'sqlcmd.variables'),
+  };
+
   const dacpacRaw = asObject(raw.dacpac, 'dacpac');
   const dacpac = {
     sqlPackage: asString(dacpacRaw.sqlPackage, 'dacpac.sqlPackage', 'sqlpackage'),
@@ -182,7 +188,17 @@ export async function loadConfig(options = {}) {
     tolerance: asNonNegativeNumber(defaultsRaw.tolerance, 'defaults.tolerance', 0),
   };
 
-  return { path: configPath, dir: configDir, docker, connection, paths, files, dacpac, defaults };
+  return {
+    path: configPath,
+    dir: configDir,
+    docker,
+    connection,
+    paths,
+    files,
+    sqlcmd,
+    dacpac,
+    defaults,
+  };
 }
 
 /**

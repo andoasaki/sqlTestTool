@@ -45,7 +45,9 @@ export async function runTests(options) {
     await ensureDockerUp(config);
   }
 
-  const schemaFiles = await loadSqlDirectory(config.paths.schema, config.files.sqlEncoding);
+  const schemaFiles = await loadSqlDirectory(config.paths.schema, config.files.sqlEncoding, {
+    sqlcmd: config.sqlcmd,
+  });
   const seedFiles = await loadSqlDirectory(config.paths.seed, config.files.sqlEncoding);
   const dacpac = findDacpac(config);
   const resetRequested = options.reset !== false;
@@ -193,7 +195,9 @@ export async function resetDatabase(options) {
   log(colors.dim('Docker コンテナを準備しています...'));
   await ensureDockerUp(config);
 
-  const schemaFiles = await loadSqlDirectory(config.paths.schema, config.files.sqlEncoding);
+  const schemaFiles = await loadSqlDirectory(config.paths.schema, config.files.sqlEncoding, {
+    sqlcmd: config.sqlcmd,
+  });
   const seedFiles = await loadSqlDirectory(config.paths.seed, config.files.sqlEncoding);
   const dacpac = findDacpac(config);
   await prepareDatabase(config, {

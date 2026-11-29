@@ -10,7 +10,9 @@ const repoRoot = process.cwd();
 test('同梱の設定・スキーマ・ケースを読み込める', async () => {
   const config = await loadConfig({ cwd: repoRoot });
 
-  const schemaFiles = await loadSqlDirectory(config.paths.schema);
+  const schemaFiles = await loadSqlDirectory(config.paths.schema, config.files.sqlEncoding, {
+    sqlcmd: config.sqlcmd,
+  });
   const seedFiles = await loadSqlDirectory(config.paths.seed);
   assert.ok(schemaFiles.length >= 1);
   assert.ok(seedFiles.length >= 1);

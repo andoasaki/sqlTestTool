@@ -47,6 +47,12 @@
  */
 
 /**
+ * @typedef {Object} SqlcmdConfig
+ * @property {boolean} enabled `db/schema` の SQL を sqlcmd スクリプトとして前処理するか
+ * @property {Record<string, string>} variables `:setvar` より先に使える変数
+ */
+
+/**
  * @typedef {Object} DefaultsConfig
  * @property {IsolationMode} isolation
  * @property {number} timeoutMs
@@ -77,6 +83,7 @@
  * @property {ConnectionConfig} connection
  * @property {PathsConfig} paths
  * @property {FilesConfig} files
+ * @property {SqlcmdConfig} sqlcmd
  * @property {DacpacConfig} dacpac
  * @property {DefaultsConfig} defaults
  */

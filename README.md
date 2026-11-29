@@ -103,6 +103,13 @@ files:
   # Shift_JIS (cp932) の SQL を扱う場合だけ shift_jis を指定します。
   sqlEncoding: utf-8
 
+sqlcmd:
+  # db/schema/*.sql を sqlcmd スクリプトとして前処理するか。
+  # 対応: :setvar / $(NAME) / :on error exit|ignore
+  enabled: true
+  # :setvar より前から使える変数（sqlcmd の -v 相当）。
+  variables: {}
+
 dacpac:
   sqlPackage: sqlpackage
   dropObjectsNotInSource: false
@@ -127,6 +134,7 @@ defaults:
 - パスは**設定ファイルの場所**を基準に解決されます
 - `paths.dacpac` / `paths.schema` / `paths.seed` は、ファイルやディレクトリが無ければそのステップをスキップします（`null` で明示的に無効化）
 - `files.sqlEncoding` は SQL ファイルの文字コードです（下記「文字コード」を参照）
+- `sqlcmd.*` は `db/schema` の SQL を sqlcmd スクリプトとして前処理するときに使われます（下記「sqlcmd スクリプト」を参照）
 - `dacpac.*` は dacpac を適用するときだけ使われます（下記「dacpac を使う」を参照）
 
 ## dacpac を使う（任意）
@@ -180,6 +188,48 @@ dacpac を大枠のスキーマとして使い、追加の変更だけ SQL で�
 | `ignoreLoginSids` | `true` | ログインの SID を無視するか |
 | `variables` | `{}` | post-deployment の `:setvar` に渡す値（`/v:`） |
 | `timeoutMs` | `300000` | SqlPackage のタイムアウト |
+
+## sqlcmd スクリプト（`db/schema`）
+
+`db/schema/*.sql` は、実行前に sqlcmd スクリプトとして前処理します（`sqlcmd.enabled: true` が既定）。
+
+対応している構文:
+
+| 構文 | 説明 |
+|---|---|
+| `:setvar NAME value` | 変数を定義（`"..."` で囲むとスペースを含められる） |
+| `$(NAME)` | 変数の値に置換（変数名は大文字小文字を区別しない） |
+| `:on error exit` | バッチでエラーが起きたら停止（既定） |
+| `:on error ignore` | バッチでエラーが起きても警告を出して続行 |
+
+```sql
+:setvar SchemaName dbo
+:setvar TablePrefix Test_
+:on error exit
+
+CREATE TABLE $(SchemaName).$(TablePrefix)items (
+  id INT NOT NULL
+);
+GO
+```
+
+`sqlcmd.variables` に定義しておくと、`:setvar` を書かなくても `$(NAME)` を使えます。`:setvar` は設定より優先されます。
+
+```yaml
+sqlcmd:
+  enabled: true
+  variables:
+    SchemaName: dbo
+```
+
+- 対象は `db/schema/*.sql` のみです。`db/seed` / `setup.sql` / `query.sql` は対象外です
+- `:setvar` / `:on error` は行頭（先頭の空白を除く）にある場合だけディレクティブとして扱います
+- `$(NAME)` は sqlcmd と同じく、文字列リテラルやコメントの中も置換します
+- 未定義の変数は、ファイル名と行番号付きでエラーになります
+- `:r`（インクルード）/ `:connect` / `:out` / `!!`（シェルコマンド）などは未対応です。見つかった場合はエラーになります
+- `:on error ignore` は sqlcmd と同じくエラーを無視して次のバッチへ進みますが、見落とさないよう警告を表示します
+- `$(VAR)` は sqlcmd 変数、`${VAR}` は設定ファイルの環境変数展開です。混同しないでください
+- `sqlcmd.enabled: false` にすると前処理を行いません
 
 ## テストケースの書き方
 
@@ -298,7 +348,7 @@ files:
 ## 実行の仕組み
 
 1. `docker compose up -d --wait` で SQL Server を起動（起動済みなら何もしない）
-2. 作業 DB を作り直し、dacpac があれば publish → `db/schema/*.sql` → `db/seed/*.sql` の順に、存在するものだけ適用
+2. 作業 DB を作り直し、dacpac があれば publish → `db/schema/*.sql`（sqlcmd 前処理あり）→ `db/seed/*.sql` の順に、存在するものだけ適用
 3. ケースごとに:
    - `BEGIN TRAN`（`isolation: transaction`）
    - `session` の `SET` → `setup.sql` → `query.sql`（引数付き）
@@ -308,7 +358,7 @@ files:
 
 `isolation: database` を指定したケースは、ケース専用の DB を作成 → dacpac / schema / seed を同じ順に適用 → 実行 → DB を削除します。`COMMIT` する SQL や DDL をテストする場合に使います（`connection.createDatabase: false` では使えません）。
 
-`GO` はクライアント側の区切りなので、**schema / seed / setup** に含まれる `GO` はツールが分割して順に実行します（`GO 3` の繰り返し指定は未対応）。
+`GO` はクライアント側の区切りなので、**schema / seed / setup** に含まれる `GO` はツールが分割して順に実行します（`GO 3` の繰り返し指定は未対応）。`db/schema` の sqlcmd 構文（`:setvar` / `$(NAME)` / `:on error`）は、`GO` で分割する前に展開されます。
 
 `query.sql` は 1 クエリとして実行するため、`GO` は書かないでください。複数の文を書く場合は `;` で区切ってください。
 
@@ -386,6 +436,7 @@ npm run sqlcase -- run --no-docker --no-reset
 - `setup` は SQL のみ（CSV の一括投入は未対応）
 - ケースは順次実行（並列実行は未対応）
 - `GO 3` の繰り返し指定は未対応
+- `db/schema` の sqlcmd 構文は `:setvar` / `$(NAME)` / `:on error` のみ対応（`:r` などのインクルードは未対応）
 - dacpac は 1 ファイルのみ（参照付きの複数 dacpac の同時適用は未対応）
 
 ## 開発

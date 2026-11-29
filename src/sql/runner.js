@@ -11,6 +11,7 @@ import {
   toPosixPath,
 } from '../util.js';
 import { splitBatches } from './splitter.js';
+import { batchOnError, preprocessSqlcmdScript } from './sqlcmd.js';
 import { normalizeRecordset } from '../case/normalize.js';
 import { publishDacpac } from '../dacpac.js';
 
@@ -19,18 +20,24 @@ import { publishDacpac } from '../dacpac.js';
 
 /**
  * SQL ファイル 1 つ分（GO で分割済み）。
- * @typedef {{ file: string, batches: { sql: string, startLine: number }[] }} SqlFile
+ * @typedef {{
+ *   file: string,
+ *   batches: { sql: string, startLine: number, onError?: 'exit' | 'ignore' }[],
+ * }} SqlFile
  */
 
 /**
  * ディレクトリ内の `*.sql` をファイル名順に読み、GO で分割します。
  * ディレクトリが無い場合や `null` の場合は空配列を返します（そのステップはスキップ）。
  *
+ * `options.sqlcmd` を指定すると sqlcmd スクリプトとして前処理します（db/schema 用）。
+ *
  * @param {string} [dir]
  * @param {string} [sqlEncoding]
+ * @param {{ sqlcmd?: import('../types.js').SqlcmdConfig }} [options]
  * @returns {Promise<SqlFile[]>}
  */
-export async function loadSqlDirectory(dir, sqlEncoding = 'utf-8') {
+export async function loadSqlDirectory(dir, sqlEncoding = 'utf-8', options = {}) {
   if (!dir || !existsSync(dir)) return [];
 
   const entries = await readdir(dir, { withFileTypes: true });
@@ -39,11 +46,21 @@ export async function loadSqlDirectory(dir, sqlEncoding = 'utf-8') {
     .map((entry) => entry.name)
     .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
 
+  const sqlcmd = options.sqlcmd;
   /** @type {SqlFile[]} */
   const files = [];
   for (const name of names) {
     const file = path.join(dir, name);
     const text = await readSqlFile(file, sqlEncoding);
+    if (sqlcmd?.enabled) {
+      const expanded = preprocessSqlcmdScript(text, { file, variables: sqlcmd.variables });
+      const batches = splitBatches(expanded.text).map((batch) => ({
+        ...batch,
+        onError: batchOnError(batch, expanded.onErrorByLine),
+      }));
+      files.push({ file, batches });
+      continue;
+    }
     files.push({ file, batches: splitBatches(text) });
   }
   return files;
@@ -93,8 +110,8 @@ export async function prepareDatabase(config, options) {
 
   const pool = await connectPool(config, config.connection.database, { onRetry: options.onRetry });
   try {
-    await applySqlFiles(pool, options.schemaFiles);
-    await applySqlFiles(pool, options.seedFiles);
+    await applySqlFiles(pool, options.schemaFiles, { onLog: options.onLog });
+    await applySqlFiles(pool, options.seedFiles, { onLog: options.onLog });
   } finally {
     await safeClose(pool);
   }
@@ -224,8 +241,8 @@ async function runCaseInFreshDatabase({ config, spec, dacpac, schemaFiles, seedF
       waitTimeoutMs: caseConnectWait(config),
     });
 
-    await applySqlFiles(casePool, schemaFiles);
-    await applySqlFiles(casePool, seedFiles);
+    await applySqlFiles(casePool, schemaFiles, { onLog });
+    await applySqlFiles(casePool, seedFiles, { onLog });
 
     for (const statement of spec.session) {
       const request = casePool.request();
@@ -296,17 +313,18 @@ async function executeQuery(target, spec) {
 /**
  * @param {import('mssql').ConnectionPool | import('mssql').Transaction} target
  * @param {SqlFile[]} files
+ * @param {{ onLog?: (message: string) => void }} [options]
  */
-export async function applySqlFiles(target, files) {
+export async function applySqlFiles(target, files, options = {}) {
   for (const file of files) {
-    await applyBatches(target, file.batches, { file: file.file });
+    await applyBatches(target, file.batches, { file: file.file, onLog: options.onLog });
   }
 }
 
 /**
  * @param {import('mssql').ConnectionPool | import('mssql').Transaction} target
- * @param {{ sql: string, startLine: number }[]} batches
- * @param {{ file: string }} options
+ * @param {{ sql: string, startLine: number, onError?: 'exit' | 'ignore' }[]} batches
+ * @param {{ file: string, onLog?: (message: string) => void }} options
  */
 async function applyBatches(target, batches, options) {
   for (const batch of batches) {
@@ -314,7 +332,12 @@ async function applyBatches(target, batches, options) {
     try {
       await request.batch(batch.sql);
     } catch (error) {
-      throw annotateSqlError(error, options.file, batch.startLine);
+      const annotated = annotateSqlError(error, options.file, batch.startLine);
+      if (batch.onError !== 'ignore') throw annotated;
+
+      options.onLog?.(
+        `警告: :on error ignore のため SQL エラーを無視しました\n${describeSqlError(annotated)}`,
+      );
     }
   }
 }

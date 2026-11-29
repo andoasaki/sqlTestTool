@@ -39,6 +39,15 @@ files:
   # Shift_JIS (cp932) の SQL を扱う場合だけ shift_jis を指定します。
   sqlEncoding: utf-8
 
+sqlcmd:
+  # db/schema/*.sql を sqlcmd スクリプトとして前処理します。
+  # 対応: :setvar / $(NAME) / :on error exit|ignore
+  # db/seed, setup.sql, query.sql は対象外です。
+  enabled: true
+  # :setvar より前から使える変数（sqlcmd の -v 相当）。
+  # 値の中の ${VAR} は通常どおり環境変数で展開されます。
+  variables: {}
+
 dacpac:
   # SqlPackage のコマンド名または絶対パス。
   sqlPackage: sqlpackage
