@@ -2,7 +2,7 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import YAML from 'yaml';
-import { SqlcaseError, isPlainObject, readTextFile, toPosixPath } from '../util.js';
+import { SqlcaseError, isPlainObject, readSqlFile, readTextFile, toPosixPath } from '../util.js';
 import { parseParams } from '../sql/types.js';
 
 /** @typedef {import('../types.js').CaseSpec} CaseSpec */
@@ -70,11 +70,12 @@ export async function discoverCaseDirs(casesDir) {
 /**
  * @param {string} caseDir
  * @param {string} casesRoot
- * @param {{ defaults: DefaultsConfig, recordMode?: boolean }} options
+ * @param {{ defaults: DefaultsConfig, recordMode?: boolean, sqlEncoding?: string }} options
  * @returns {Promise<CaseSpec>}
  */
 export async function loadCase(caseDir, casesRoot, options) {
   const id = toPosixPath(path.relative(casesRoot, caseDir)) || path.basename(caseDir);
+  const sqlEncoding = options.sqlEncoding ?? 'utf-8';
   const yamlPath = CASE_FILE_NAMES.map((name) => path.join(caseDir, name)).find((file) => existsSync(file));
   if (!yamlPath) {
     throw new SqlcaseError(`case.yaml が見つかりません: ${caseDir}`);
@@ -110,10 +111,10 @@ export async function loadCase(caseDir, casesRoot, options) {
   const compare = parseCompare(raw.compare, id, options.defaults);
 
   const setupPath = await resolveSetupPath(raw.setup, caseDir, id);
-  const setupSql = setupPath ? await readTextFile(setupPath) : null;
+  const setupSql = setupPath ? await readSqlFile(setupPath, sqlEncoding) : null;
 
   const queryPath = resolveQueryPath(raw.query, caseDir, id);
-  const querySql = await readTextFile(queryPath);
+  const querySql = await readSqlFile(queryPath, sqlEncoding);
   if (querySql.trim() === '') {
     throw new SqlcaseError(`${id}: テスト対象の SQL が空です: ${queryPath}`);
   }
@@ -150,7 +151,13 @@ export async function loadAllCases(config, options = {}) {
   const cases = [];
 
   for (const dir of dirs) {
-    cases.push(await loadCase(dir, config.paths.cases, { defaults: config.defaults, ...options }));
+    cases.push(
+      await loadCase(dir, config.paths.cases, {
+        defaults: config.defaults,
+        sqlEncoding: config.files.sqlEncoding,
+        ...options,
+      }),
+    );
   }
 
   return cases;

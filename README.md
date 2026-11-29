@@ -95,6 +95,11 @@ paths:
   seed: ./db/seed
   cases: ./cases
 
+files:
+  # SQL ファイルの文字コード。既定は utf-8。
+  # Shift_JIS (cp932) の SQL を扱う場合だけ shift_jis を指定します。
+  sqlEncoding: utf-8
+
 defaults:
   isolation: transaction   # transaction | database
   timeoutMs: 30000
@@ -106,6 +111,7 @@ defaults:
 - 値の中の `${VAR}` / `${VAR:-default}` は環境変数（`.env` を含む）で展開されます
 - パスは**設定ファイルの場所**を基準に解決されます
 - `paths.schema` / `paths.seed` を `null` にすると、そのディレクトリは使いません
+- `files.sqlEncoding` は SQL ファイルの文字コードです（下記「文字コード」を参照）
 
 ## テストケースの書き方
 
@@ -205,6 +211,21 @@ expect:
 - `rows: []` は「0 行であること」を意味します
 - `contains` は「その列の値が一致する行が 1 行以上ある」、`notContains` はその逆
 - 期待値は実際の列の型に合わせて変換されます（`"1000.00"` と `1000` は同じ decimal として比較）
+
+## 文字コード
+
+- `query.sql` / `setup.sql` / `db/schema/*.sql` / `db/seed/*.sql` は既定で **UTF-8** として読み込みます
+- Shift_JIS（cp932 / Windows-31J）の SQL を扱う場合は設定で切り替えます
+
+```yaml
+files:
+  sqlEncoding: shift_jis
+```
+
+- `case.yaml` / `expected/rows.json` / `sqlcase.config.yaml` は常に UTF-8 です
+- UTF-8 BOM / UTF-16 BOM がある場合は、設定より BOM の文字コードを優先します
+- `shift_jis` は Windows-31J（cp932）として解釈されます。波ダッシュ（`〜` / `～`）など、一部の文字は環境によってコードポイントが異なる点に注意してください
+- `--update` が書き出す期待値ファイルは UTF-8 です
 
 ## 実行の仕組み
 

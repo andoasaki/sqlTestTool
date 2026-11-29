@@ -2,7 +2,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { existsSync } from 'node:fs';
 import YAML from 'yaml';
-import { SqlcaseError, isPlainObject, parseDotEnv, readTextFile } from './util.js';
+import { SqlcaseError, isPlainObject, normalizeEncoding, parseDotEnv, readTextFile } from './util.js';
 
 const ENV_PATTERN = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
 const DEFAULT_CONFIG_NAME = 'sqlcase.config.yaml';
@@ -123,6 +123,14 @@ export async function loadConfig(options = {}) {
     cases: resolveFrom(configDir, asString(pathsRaw.cases, 'paths.cases', './cases')),
   };
 
+  const filesRaw = asObject(raw.files, 'files');
+  const files = {
+    sqlEncoding: normalizeEncoding(
+      asString(filesRaw.sqlEncoding, 'files.sqlEncoding', 'utf-8'),
+      'files.sqlEncoding',
+    ),
+  };
+
   const defaultsRaw = asObject(raw.defaults, 'defaults');
   const isolation = asString(defaultsRaw.isolation, 'defaults.isolation', 'transaction');
   if (isolation !== 'transaction' && isolation !== 'database') {
@@ -139,7 +147,7 @@ export async function loadConfig(options = {}) {
     tolerance: asNonNegativeNumber(defaultsRaw.tolerance, 'defaults.tolerance', 0),
   };
 
-  return { path: configPath, dir: configDir, docker, connection, paths, defaults };
+  return { path: configPath, dir: configDir, docker, connection, paths, files, defaults };
 }
 
 /**

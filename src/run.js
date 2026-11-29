@@ -43,8 +43,8 @@ export async function runTests(options) {
     await ensureDockerUp(config);
   }
 
-  const schemaFiles = await loadSqlDirectory(config.paths.schema);
-  const seedFiles = await loadSqlDirectory(config.paths.seed);
+  const schemaFiles = await loadSqlDirectory(config.paths.schema, config.files.sqlEncoding);
+  const seedFiles = await loadSqlDirectory(config.paths.seed, config.files.sqlEncoding);
 
   const allCases = await loadAllCases(config, { recordMode: options.update === true });
   const cases = filterCases(allCases, { paths: options.paths, tags: options.tags });
@@ -173,8 +173,8 @@ export async function resetDatabase(options) {
   log(colors.dim('Docker コンテナを準備しています...'));
   await ensureDockerUp(config);
 
-  const schemaFiles = await loadSqlDirectory(config.paths.schema);
-  const seedFiles = await loadSqlDirectory(config.paths.seed);
+  const schemaFiles = await loadSqlDirectory(config.paths.schema, config.files.sqlEncoding);
+  const seedFiles = await loadSqlDirectory(config.paths.seed, config.files.sqlEncoding);
   await prepareDatabase(config, {
     schemaFiles,
     seedFiles,

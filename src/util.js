@@ -58,10 +58,11 @@ export function isPlainObject(value) {
 
 /**
  * @param {string} file
+ * @returns {Promise<Buffer>}
  */
-export async function readTextFile(file) {
+async function readBinaryFile(file) {
   try {
-    return await readFile(file, 'utf8');
+    return await readFile(file);
   } catch (error) {
     const err = /** @type {NodeJS.ErrnoException} */ (error);
     if (err.code === 'ENOENT') {
@@ -69,6 +70,90 @@ export async function readTextFile(file) {
     }
     throw new SqlcaseError(`ファイルを読み込めません: ${file} (${err.message})`, { cause: error });
   }
+}
+
+/**
+ * YAML / JSON など UTF-8 前提のファイルを読みます。
+ * @param {string} file
+ */
+export async function readTextFile(file) {
+  return (await readBinaryFile(file)).toString('utf8');
+}
+
+const ENCODING_ALIASES = new Map([
+  ['utf-8', 'utf-8'],
+  ['utf8', 'utf-8'],
+  ['shift_jis', 'shift_jis'],
+  ['shift-jis', 'shift_jis'],
+  ['sjis', 'shift_jis'],
+  ['cp932', 'shift_jis'],
+  ['windows-31j', 'shift_jis'],
+]);
+
+/**
+ * 設定値の文字コード名を TextDecoder のラベルに正規化します。
+ * @param {string} value
+ * @param {string} [location]
+ * @returns {'utf-8' | 'shift_jis'}
+ */
+export function normalizeEncoding(value, location = 'encoding') {
+  const normalized = ENCODING_ALIASES.get(value.trim().toLowerCase());
+  if (!normalized) {
+    throw new SqlcaseError(
+      `${location} は utf-8 か shift_jis を指定してください（指定値: ${value}）`,
+      { hint: 'Shift_JIS の SQL を扱う場合は shift_jis（cp932）を指定します。' },
+    );
+  }
+  return /** @type {'utf-8' | 'shift_jis'} */ (normalized);
+}
+
+/**
+ * BOM から実際の文字コードを判定します。
+ * @param {Buffer} buffer
+ * @returns {{ encoding: 'utf-8' | 'utf-16le' | 'utf-16be', offset: number } | null}
+ */
+function detectBom(buffer) {
+  if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
+    return { encoding: 'utf-8', offset: 3 };
+  }
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+    return { encoding: 'utf-16le', offset: 2 };
+  }
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+    return { encoding: 'utf-16be', offset: 2 };
+  }
+  return null;
+}
+
+/**
+ * SQL ファイルを指定の文字コードで読みます。
+ * BOM がある場合は BOM の文字コードを優先します。
+ * @param {string} file
+ * @param {string} [encoding]
+ * @returns {Promise<string>}
+ */
+export async function readSqlFile(file, encoding = 'utf-8') {
+  const normalized = normalizeEncoding(encoding);
+  const buffer = await readBinaryFile(file);
+  const bom = detectBom(buffer);
+  const actual = bom?.encoding ?? normalized;
+  const body = bom ? buffer.subarray(bom.offset) : buffer;
+
+  /** @type {string} */
+  let text;
+  try {
+    text = new TextDecoder(actual, { fatal: true }).decode(body);
+  } catch (error) {
+    throw new SqlcaseError(`SQL ファイルを ${actual} として読み込めません: ${file}`, {
+      cause: error,
+      hint:
+        actual === 'utf-8'
+          ? 'UTF-8 以外の SQL を扱う場合は sqlcase.config.yaml の files.sqlEncoding に shift_jis を指定してください。'
+          : 'files.sqlEncoding の指定と SQL ファイルの文字コードが一致しているか確認してください。',
+    });
+  }
+
+  return text.replace(/^\uFEFF/, '');
 }
 
 /**

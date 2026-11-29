@@ -5,7 +5,7 @@ import { readdir } from 'node:fs/promises';
 import {
   SqlcaseError,
   quoteIdent,
-  readTextFile,
+  readSqlFile,
   sanitizeDbName,
   shortHash,
   toPosixPath,
@@ -23,9 +23,10 @@ import { normalizeRecordset } from '../case/normalize.js';
 
 /**
  * @param {string} dir
+ * @param {string} [sqlEncoding]
  * @returns {Promise<SqlFile[]>}
  */
-export async function loadSqlDirectory(dir) {
+export async function loadSqlDirectory(dir, sqlEncoding = 'utf-8') {
   if (!dir) return [];
   if (!existsSync(dir)) {
     throw new SqlcaseError(`SQL ディレクトリが見つかりません: ${dir}`, {
@@ -43,7 +44,7 @@ export async function loadSqlDirectory(dir) {
   const files = [];
   for (const name of names) {
     const file = path.join(dir, name);
-    const text = await readTextFile(file);
+    const text = await readSqlFile(file, sqlEncoding);
     files.push({ file, batches: splitBatches(text) });
   }
   return files;

@@ -41,6 +41,11 @@
  */
 
 /**
+ * @typedef {Object} FilesConfig
+ * @property {'utf-8' | 'shift_jis'} sqlEncoding SQL ファイルの文字コード
+ */
+
+/**
  * @typedef {Object} DefaultsConfig
  * @property {IsolationMode} isolation
  * @property {number} timeoutMs
@@ -56,6 +61,7 @@
  * @property {DockerConfig} docker
  * @property {ConnectionConfig} connection
  * @property {PathsConfig} paths
+ * @property {FilesConfig} files
  * @property {DefaultsConfig} defaults
  */
 
