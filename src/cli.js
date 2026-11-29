@@ -13,7 +13,7 @@ const HELP = `sqlcase ${pkg.version} - Docker 上の SQL Server で SQL をテ�
   sqlcase run [path...] [options]   ケースを実行
   sqlcase up                        SQL Server コンテナを起動
   sqlcase down                      コンテナを停止
-  sqlcase db reset                  DB を作り直して schema / seed を適用
+  sqlcase db reset                  DB を作り直して dacpac / schema / seed を適用
   sqlcase db shell                  コンテナ内の sqlcmd を開く
 
 run のオプション:

@@ -36,6 +36,7 @@
 /**
  * @typedef {Object} PathsConfig
  * @property {string | null} schema
+ * @property {string | null} dacpac
  * @property {string | null} seed
  * @property {string} cases
  */
@@ -55,6 +56,20 @@
  */
 
 /**
+ * @typedef {Object} DacpacConfig
+ * @property {string} sqlPackage SqlPackage のコマンド名または絶対パス
+ * @property {boolean} dropObjectsNotInSource
+ * @property {boolean} blockOnPossibleDataLoss
+ * @property {boolean} scriptDatabaseOptions
+ * @property {boolean} ignorePermissions
+ * @property {boolean} ignoreRoleMembership
+ * @property {boolean} ignoreUserSettingsObjects
+ * @property {boolean} ignoreLoginSids
+ * @property {Record<string, string>} variables SQLCMD 変数（/v: で渡す）
+ * @property {number} timeoutMs
+ */
+
+/**
  * @typedef {Object} Config
  * @property {string} path 設定ファイルの絶対パス
  * @property {string} dir 設定ファイルのあるディレクトリ
@@ -62,6 +77,7 @@
  * @property {ConnectionConfig} connection
  * @property {PathsConfig} paths
  * @property {FilesConfig} files
+ * @property {DacpacConfig} dacpac
  * @property {DefaultsConfig} defaults
  */
 

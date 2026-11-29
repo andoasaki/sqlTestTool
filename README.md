@@ -20,6 +20,7 @@ cases/order/list_items_by_order/
 
 - Node.js 22 以上
 - Docker（Docker Desktop など）
+- dacpac を使う場合のみ [SqlPackage](https://aka.ms/sqlpackage)（`dotnet tool install --global microsoft.sqlpackage`）
 - Apple Silicon の場合: Docker Desktop の **Settings → General → "Use Rosetta for x86_64/amd64 emulation"** を有効化（公式 SQL Server イメージは amd64 のみのため）
 
 SQL Server は `mcr.microsoft.com/mssql/server:2022-latest` を `linux/amd64` で起動します。初回起動には 1〜2 分かかります。
@@ -56,6 +57,7 @@ sqlTestTool/
 ├─ sqlcase.config.yaml       接続・パス・既定の比較設定
 ├─ .env.example              SA パスワードなど
 ├─ db/
+│  ├─ schema.dacpac          任意。あれば dacpac を先に適用
 │  ├─ schema/*.sql           テーブル・制約・索引（ファイル名順に適用）
 │  └─ seed/*.sql             全ケース共通のマスタデータ
 ├─ cases/
@@ -91,6 +93,7 @@ connection:
     trustServerCertificate: true
 
 paths:
+  dacpac: ./db/schema.dacpac   # 無ければスキップ。null で無効
   schema: ./db/schema
   seed: ./db/seed
   cases: ./cases
@@ -99,6 +102,18 @@ files:
   # SQL ファイルの文字コード。既定は utf-8。
   # Shift_JIS (cp932) の SQL を扱う場合だけ shift_jis を指定します。
   sqlEncoding: utf-8
+
+dacpac:
+  sqlPackage: sqlpackage
+  dropObjectsNotInSource: false
+  blockOnPossibleDataLoss: true
+  scriptDatabaseOptions: false
+  ignorePermissions: true
+  ignoreRoleMembership: true
+  ignoreUserSettingsObjects: true
+  ignoreLoginSids: true
+  variables: {}
+  timeoutMs: 300000
 
 defaults:
   isolation: transaction   # transaction | database
@@ -110,8 +125,61 @@ defaults:
 
 - 値の中の `${VAR}` / `${VAR:-default}` は環境変数（`.env` を含む）で展開されます
 - パスは**設定ファイルの場所**を基準に解決されます
-- `paths.schema` / `paths.seed` を `null` にすると、そのディレクトリは使いません
+- `paths.dacpac` / `paths.schema` / `paths.seed` は、ファイルやディレクトリが無ければそのステップをスキップします（`null` で明示的に無効化）
 - `files.sqlEncoding` は SQL ファイルの文字コードです（下記「文字コード」を参照）
+- `dacpac.*` は dacpac を適用するときだけ使われます（下記「dacpac を使う」を参照）
+
+## dacpac を使う（任意）
+
+`db/schema.dacpac` がある場合は、スキーマの適用に dacpac を使えます。無ければ従来通り `db/schema/*.sql` だけを使います。
+
+適用順は固定で、**存在するものだけ**実行します（無いステップはスキップ）。
+
+1. dacpac（`paths.dacpac`）
+2. schema（`paths.schema` の `*.sql`）
+3. seed（`paths.seed` の `*.sql`）
+
+### 必要なもの
+
+dacpac の適用には [SqlPackage](https://aka.ms/sqlpackage) が必要です（ホスト側で実行します）。
+
+```bash
+dotnet tool install --global microsoft.sqlpackage
+```
+
+`~/.dotnet/tools/sqlpackage` は自動で探します。別の場所にある場合は `dacpac.sqlPackage` に絶対パスを指定してください。
+
+### 併用する場合
+
+dacpac を大枠のスキーマとして使い、追加の変更だけ SQL で適用できます。この場合、`db/schema` には **dacpac との差分だけ**を置いてください。
+
+- dacpac に任せる定義を `db/schema` に書くと、publish した結果を上書きします
+- `DROP TABLE` で全部作り直す書き方をすると、dacpac が張った FK やビューがある場合に失敗します
+- 依存は `dacpac → schema` の一方向です（dacpac が schema 側の追加テーブルを参照していると publish に失敗します）
+- dacpac に取り込んだ変更は `db/schema` から削除してください。残すと `CREATE` が衝突します。`IF OBJECT_ID(N'...') IS NULL` のように冪等に書くと安全です
+
+### DB の扱い
+
+- DB は従来通り sqlcase が drop/create し、**空の DB に publish** します（`CreateNewDatabase=False`）
+- `DropObjectsNotInSource=False` が既定です。dacpac に無いオブジェクトは削除しません
+- dacpac の DB オプション（照合順序・互換レベルなど）は既定で適用しません（`scriptDatabaseOptions: false`）。テストの比較結果を変えたくない場合はこのままで構いません
+- `isolation: database` のケースは、ケースごとに dacpac を publish します（1 ケースあたり数秒かかります）
+- dacpac の post-deployment スクリプトに seed が入っている場合、`db/seed` と二重に投入される点に注意してください
+
+### `dacpac` の設定
+
+| キー | 既定 | 説明 |
+|---|---|---|
+| `sqlPackage` | `sqlpackage` | SqlPackage のコマンド名または絶対パス |
+| `dropObjectsNotInSource` | `false` | dacpac に無いオブジェクトを削除するか |
+| `blockOnPossibleDataLoss` | `true` | データが失われる可能性のある変更をエラーにするか |
+| `scriptDatabaseOptions` | `false` | dacpac の DB オプション（照合順序など）を適用するか |
+| `ignorePermissions` | `true` | 権限を無視するか |
+| `ignoreRoleMembership` | `true` | ロールメンバーシップを無視するか |
+| `ignoreUserSettingsObjects` | `true` | ユーザー設定オブジェクトを無視するか |
+| `ignoreLoginSids` | `true` | ログインの SID を無視するか |
+| `variables` | `{}` | post-deployment の `:setvar` に渡す値（`/v:`） |
+| `timeoutMs` | `300000` | SqlPackage のタイムアウト |
 
 ## テストケースの書き方
 
@@ -230,7 +298,7 @@ files:
 ## 実行の仕組み
 
 1. `docker compose up -d --wait` で SQL Server を起動（起動済みなら何もしない）
-2. 作業 DB を作り直し、`db/schema/*.sql` → `db/seed/*.sql` をファイル名順に適用
+2. 作業 DB を作り直し、dacpac があれば publish → `db/schema/*.sql` → `db/seed/*.sql` の順に、存在するものだけ適用
 3. ケースごとに:
    - `BEGIN TRAN`（`isolation: transaction`）
    - `session` の `SET` → `setup.sql` → `query.sql`（引数付き）
@@ -238,7 +306,7 @@ files:
    - `ROLLBACK`（DB は元の状態に戻る）
 4. レポートを出力し、失敗があれば終了コード 1
 
-`isolation: database` を指定したケースは、ケース専用の DB を作成 → schema/seed を適用 → 実行 → DB を削除します。`COMMIT` する SQL や DDL をテストする場合に使います（`connection.createDatabase: false` では使えません）。
+`isolation: database` を指定したケースは、ケース専用の DB を作成 → dacpac / schema / seed を同じ順に適用 → 実行 → DB を削除します。`COMMIT` する SQL や DDL をテストする場合に使います（`connection.createDatabase: false` では使えません）。
 
 `GO` はクライアント側の区切りなので、**schema / seed / setup** に含まれる `GO` はツールが分割して順に実行します（`GO 3` の繰り返し指定は未対応）。
 
@@ -264,7 +332,7 @@ sqlcase db shell                  コンテナ内の sqlcmd を開く
 | `--update` | 実結果を期待値として保存 |
 | `--reporter <name>` | `pretty`（既定） / `json` |
 | `--no-docker` | Docker の起動確認をしない（既存サーバーへ接続） |
-| `--no-reset` | DB の再作成と schema / seed の適用をしない |
+| `--no-reset` | DB の再作成と dacpac / schema / seed の適用をしない |
 
 ### 期待値の自動生成（`--update`）
 
@@ -305,10 +373,10 @@ npm run sqlcase -- run --no-docker --no-reset
 ```
 
 - `--no-docker`: コンテナの起動確認をしない
-- `--no-reset`: DB の再作成と schema / seed の適用をしない
+- `--no-reset`: DB の再作成と dacpac / schema / seed の適用をしない
 - `connection.createDatabase: false` にすると、作業 DB の drop/create も行いません
 
-`--no-reset` を付けない場合、schema ファイルが実行され**既存のテーブルを削除**する可能性があるため注意してください。
+`--no-reset` を付けない場合、schema ファイルが実行され**既存のテーブルを削除**する可能性があるため注意してください。dacpac を使う場合も、既存 DB に対して差分の変更（列の追加・型変更など）が適用されます。
 
 ## v1 の制限
 
@@ -318,6 +386,7 @@ npm run sqlcase -- run --no-docker --no-reset
 - `setup` は SQL のみ（CSV の一括投入は未対応）
 - ケースは順次実行（並列実行は未対応）
 - `GO 3` の繰り返し指定は未対応
+- dacpac は 1 ファイルのみ（参照付きの複数 dacpac の同時適用は未対応）
 
 ## 開発
 
@@ -351,6 +420,20 @@ v1 は SELECT 系のみ対応です。`UPDATE` などの実行結果（`rowsAffe
 **`結果に同名の列が含まれています`**
 
 `SELECT` の列に `AS` で別名を付けてください。
+
+**`SqlPackage が見つかりません`**
+
+dacpac を適用するには SqlPackage が必要です。
+
+```bash
+dotnet tool install --global microsoft.sqlpackage
+```
+
+インストール先が `~/.dotnet/tools` 以外の場合は、`sqlcase.config.yaml` の `dacpac.sqlPackage` に絶対パスを指定してください。
+
+**`dacpac を適用できませんでした`**
+
+SqlPackage の出力に `*** Error SQLxxxxx` が出ています。`sqlpackage /Action:Script` で適用予定の SQL を確認できます。dacpac に取り込み済みの変更が `db/schema` に残っていないかも確認してください。
 
 **期待値と微妙に一致しない**
 

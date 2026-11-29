@@ -1,8 +1,10 @@
 import process from 'node:process';
-import { SqlcaseError, createColors } from './util.js';
+import path from 'node:path';
+import { SqlcaseError, createColors, toPosixPath } from './util.js';
 import { loadConfig } from './config.js';
 import { ensureDockerDown, ensureDockerUp, openSqlShell, platformAdvisory } from './docker.js';
 import { loadSqlDirectory, prepareDatabase, runCase } from './sql/runner.js';
+import { findDacpac } from './dacpac.js';
 import { filterCases, loadAllCases, writeExpectedRows } from './case/loader.js';
 import { compareCase } from './case/compare.js';
 import { createPrettyReporter } from './report/pretty.js';
@@ -45,6 +47,15 @@ export async function runTests(options) {
 
   const schemaFiles = await loadSqlDirectory(config.paths.schema, config.files.sqlEncoding);
   const seedFiles = await loadSqlDirectory(config.paths.seed, config.files.sqlEncoding);
+  const dacpac = findDacpac(config);
+  const resetRequested = options.reset !== false;
+  log(
+    colors.dim(
+      `スキーマ: ${describeSchemaSteps({ dacpac, schemaFiles, seedFiles, config })}${
+        resetRequested ? '' : '（--no-reset のため適用しません）'
+      }`,
+    ),
+  );
 
   const allCases = await loadAllCases(config, { recordMode: options.update === true });
   const cases = filterCases(allCases, { paths: options.paths, tags: options.tags });
@@ -65,10 +76,12 @@ export async function runTests(options) {
   };
 
   await prepareDatabase(config, {
+    dacpac,
     schemaFiles,
     seedFiles,
     reset: options.reset !== false,
     onRetry,
+    onLog: (message) => log(colors.dim(message)),
   });
 
   /** @type {CaseRunResult[]} */
@@ -87,7 +100,14 @@ export async function runTests(options) {
     let result;
 
     try {
-      const run = await runCase({ config, spec, schemaFiles, seedFiles });
+      const run = await runCase({
+        config,
+        spec,
+        dacpac,
+        schemaFiles,
+        seedFiles,
+        onLog: (message) => log(colors.dim(message)),
+      });
 
       if (options.update) {
         await writeExpectedRows(spec, run.rows);
@@ -175,18 +195,26 @@ export async function resetDatabase(options) {
 
   const schemaFiles = await loadSqlDirectory(config.paths.schema, config.files.sqlEncoding);
   const seedFiles = await loadSqlDirectory(config.paths.seed, config.files.sqlEncoding);
+  const dacpac = findDacpac(config);
   await prepareDatabase(config, {
+    dacpac,
     schemaFiles,
     seedFiles,
     reset: true,
     onRetry: (attempt) => {
       if (attempt === 1 || attempt % 5 === 0) log(colors.dim(`接続を待っています... (${attempt} 回目)`));
     },
+    onLog: (message) => log(colors.dim(message)),
   });
 
   log(
     colors.green(
-      `DB を再作成しました: ${config.connection.database}（schema ${schemaFiles.length} ファイル / seed ${seedFiles.length} ファイル）`,
+      `DB を再作成しました: ${config.connection.database}\n  ${describeSchemaSteps({
+        dacpac,
+        schemaFiles,
+        seedFiles,
+        config,
+      })}`,
     ),
   );
 }
@@ -215,6 +243,29 @@ export async function stopDocker(options) {
 export async function shell(options) {
   const config = await loadConfig({ configPath: options.configPath, cwd: options.cwd });
   await openSqlShell(config);
+}
+
+/**
+ * 適用するスキーマの内訳を 1 行にまとめます。
+ * @param {{
+ *   dacpac: string | null,
+ *   schemaFiles: Array<{ file: string }>,
+ *   seedFiles: Array<{ file: string }>,
+ *   config: import('./types.js').Config,
+ * }} input
+ */
+function describeSchemaSteps({ dacpac, schemaFiles, seedFiles, config }) {
+  let dacpacStep = 'dacpac なし';
+  if (dacpac) {
+    const relative = toPosixPath(path.relative(config.dir, dacpac));
+    dacpacStep = `dacpac (${relative.startsWith('.') ? relative : `./${relative}`})`;
+  }
+
+  const schemaStep =
+    schemaFiles.length > 0 ? `schema (${schemaFiles.length} ファイル)` : 'schema なし';
+  const seedStep = seedFiles.length > 0 ? `seed (${seedFiles.length} ファイル)` : 'seed なし';
+
+  return [dacpacStep, schemaStep, seedStep].join(' → ');
 }
 
 /**

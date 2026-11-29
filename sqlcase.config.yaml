@@ -25,6 +25,10 @@ connection:
     trustServerCertificate: true
 
 paths:
+  # dacpac があれば publish し、その後に schema / seed を適用します。
+  # 無ければスキップします（null で明示的に無効化）。
+  dacpac: ./db/schema.dacpac
+  # dacpac と併用する場合は、dacpac との差分の SQL だけを置きます。
   schema: ./db/schema
   seed: ./db/seed
   cases: ./cases
@@ -34,6 +38,24 @@ files:
   # このリポジトリの標準は utf-8。
   # Shift_JIS (cp932) の SQL を扱う場合だけ shift_jis を指定します。
   sqlEncoding: utf-8
+
+dacpac:
+  # SqlPackage のコマンド名または絶対パス。
+  sqlPackage: sqlpackage
+  # dacpac に無いオブジェクトを削除するか。テスト用 DB では false 推奨。
+  dropObjectsNotInSource: false
+  # データが失われる可能性のある変更をエラーにするか。
+  blockOnPossibleDataLoss: true
+  # dacpac の DB オプション（照合順序など）を適用するか。
+  scriptDatabaseOptions: false
+  # DB からインポートした dacpac のユーザー・権限で失敗しないようにします。
+  ignorePermissions: true
+  ignoreRoleMembership: true
+  ignoreUserSettingsObjects: true
+  ignoreLoginSids: true
+  # ポストデプロイスクリプトの :setvar に渡す値。
+  variables: {}
+  timeoutMs: 300000
 
 defaults:
   # transaction: ケースごとに BEGIN TRAN → ROLLBACK（高速）

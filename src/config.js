@@ -119,6 +119,7 @@ export async function loadConfig(options = {}) {
   const pathsRaw = asObject(raw.paths, 'paths');
   const paths = {
     schema: asOptionalPath(pathsRaw.schema, 'paths.schema', configDir, './db/schema'),
+    dacpac: asOptionalPath(pathsRaw.dacpac, 'paths.dacpac', configDir, './db/schema.dacpac'),
     seed: asOptionalPath(pathsRaw.seed, 'paths.seed', configDir, './db/seed'),
     cases: resolveFrom(configDir, asString(pathsRaw.cases, 'paths.cases', './cases')),
   };
@@ -129,6 +130,40 @@ export async function loadConfig(options = {}) {
       asString(filesRaw.sqlEncoding, 'files.sqlEncoding', 'utf-8'),
       'files.sqlEncoding',
     ),
+  };
+
+  const dacpacRaw = asObject(raw.dacpac, 'dacpac');
+  const dacpac = {
+    sqlPackage: asString(dacpacRaw.sqlPackage, 'dacpac.sqlPackage', 'sqlpackage'),
+    dropObjectsNotInSource: asBoolean(
+      dacpacRaw.dropObjectsNotInSource,
+      'dacpac.dropObjectsNotInSource',
+      false,
+    ),
+    blockOnPossibleDataLoss: asBoolean(
+      dacpacRaw.blockOnPossibleDataLoss,
+      'dacpac.blockOnPossibleDataLoss',
+      true,
+    ),
+    scriptDatabaseOptions: asBoolean(
+      dacpacRaw.scriptDatabaseOptions,
+      'dacpac.scriptDatabaseOptions',
+      false,
+    ),
+    ignorePermissions: asBoolean(dacpacRaw.ignorePermissions, 'dacpac.ignorePermissions', true),
+    ignoreRoleMembership: asBoolean(
+      dacpacRaw.ignoreRoleMembership,
+      'dacpac.ignoreRoleMembership',
+      true,
+    ),
+    ignoreUserSettingsObjects: asBoolean(
+      dacpacRaw.ignoreUserSettingsObjects,
+      'dacpac.ignoreUserSettingsObjects',
+      true,
+    ),
+    ignoreLoginSids: asBoolean(dacpacRaw.ignoreLoginSids, 'dacpac.ignoreLoginSids', true),
+    variables: asStringMap(dacpacRaw.variables, 'dacpac.variables'),
+    timeoutMs: asPositiveNumber(dacpacRaw.timeoutMs, 'dacpac.timeoutMs', 300_000),
   };
 
   const defaultsRaw = asObject(raw.defaults, 'defaults');
@@ -147,7 +182,35 @@ export async function loadConfig(options = {}) {
     tolerance: asNonNegativeNumber(defaultsRaw.tolerance, 'defaults.tolerance', 0),
   };
 
-  return { path: configPath, dir: configDir, docker, connection, paths, files, defaults };
+  return { path: configPath, dir: configDir, docker, connection, paths, files, dacpac, defaults };
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} location
+ * @returns {Record<string, string>}
+ */
+function asStringMap(value, location) {
+  if (value === undefined || value === null) return {};
+  if (!isPlainObject(value)) {
+    throw new SqlcaseError(`${location} はマップで指定してください`);
+  }
+
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      throw new SqlcaseError(
+        `${location}.${key} は SQLCMD 変数名として使えません（英数字と _ のみ、先頭は英字か _）`,
+      );
+    }
+    if (item === undefined || item === null) continue;
+    if (typeof item !== 'string' && typeof item !== 'number' && typeof item !== 'boolean') {
+      throw new SqlcaseError(`${location}.${key} は文字列・数値・真偽値で指定してください`);
+    }
+    out[key] = String(item);
+  }
+  return out;
 }
 
 /**

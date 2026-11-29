@@ -12,6 +12,7 @@ import {
 } from '../util.js';
 import { splitBatches } from './splitter.js';
 import { normalizeRecordset } from '../case/normalize.js';
+import { publishDacpac } from '../dacpac.js';
 
 /** @typedef {import('../types.js').Config} Config */
 /** @typedef {import('../types.js').CaseSpec} CaseSpec */
@@ -22,17 +23,15 @@ import { normalizeRecordset } from '../case/normalize.js';
  */
 
 /**
- * @param {string} dir
+ * ディレクトリ内の `*.sql` をファイル名順に読み、GO で分割します。
+ * ディレクトリが無い場合や `null` の場合は空配列を返します（そのステップはスキップ）。
+ *
+ * @param {string} [dir]
  * @param {string} [sqlEncoding]
  * @returns {Promise<SqlFile[]>}
  */
 export async function loadSqlDirectory(dir, sqlEncoding = 'utf-8') {
-  if (!dir) return [];
-  if (!existsSync(dir)) {
-    throw new SqlcaseError(`SQL ディレクトリが見つかりません: ${dir}`, {
-      hint: 'sqlcase.config.yaml の paths.schema / paths.seed を確認してください（不要なら null）。',
-    });
-  }
+  if (!dir || !existsSync(dir)) return [];
 
   const entries = await readdir(dir, { withFileTypes: true });
   const names = entries
@@ -51,15 +50,17 @@ export async function loadSqlDirectory(dir, sqlEncoding = 'utf-8') {
 }
 
 /**
- * DB を作り直して schema / seed を適用します。
+ * DB を作り直し、dacpac → schema → seed の順に、存在するものだけ適用します。
  * プールは内部で閉じるので、呼び出し側は保持しません。
  *
  * @param {Config} config
  * @param {{
+ *   dacpac?: string | null,
  *   schemaFiles: SqlFile[],
  *   seedFiles: SqlFile[],
  *   reset?: boolean,
  *   onRetry?: (attempt: number, error: unknown) => void,
+ *   onLog?: (message: string) => void,
  * }} options
  * @returns {Promise<void>}
  */
@@ -78,12 +79,22 @@ export async function prepareDatabase(config, options) {
     }
   }
 
+  if (!reset) return;
+
+  if (options.dacpac) {
+    await publishDacpac(config, {
+      database: config.connection.database,
+      dacpac: options.dacpac,
+      onLog: options.onLog,
+    });
+  }
+
+  if (options.schemaFiles.length === 0 && options.seedFiles.length === 0) return;
+
   const pool = await connectPool(config, config.connection.database, { onRetry: options.onRetry });
   try {
-    if (reset) {
-      await applySqlFiles(pool, options.schemaFiles);
-      await applySqlFiles(pool, options.seedFiles);
-    }
+    await applySqlFiles(pool, options.schemaFiles);
+    await applySqlFiles(pool, options.seedFiles);
   } finally {
     await safeClose(pool);
   }
@@ -96,8 +107,10 @@ export async function prepareDatabase(config, options) {
  * @param {{
  *   config: Config,
  *   spec: CaseSpec,
+ *   dacpac?: string | null,
  *   schemaFiles: SqlFile[],
  *   seedFiles: SqlFile[],
+ *   onLog?: (message: string) => void,
  * }} input
  * @returns {Promise<{
  *   rows: Array<Record<string, unknown>>,
@@ -107,9 +120,9 @@ export async function prepareDatabase(config, options) {
  *   durationMs: number,
  * }>}
  */
-export async function runCase({ config, spec, schemaFiles, seedFiles }) {
+export async function runCase({ config, spec, dacpac, schemaFiles, seedFiles, onLog }) {
   if (spec.isolation === 'database') {
-    return runCaseInFreshDatabase({ config, spec, schemaFiles, seedFiles });
+    return runCaseInFreshDatabase({ config, spec, dacpac, schemaFiles, seedFiles, onLog });
   }
 
   const pool = await connectPool(config, config.connection.database, {
@@ -180,11 +193,13 @@ async function runCaseInTransaction({ pool, spec }) {
  * @param {{
  *   config: Config,
  *   spec: CaseSpec,
+ *   dacpac?: string | null,
  *   schemaFiles: SqlFile[],
  *   seedFiles: SqlFile[],
+ *   onLog?: (message: string) => void,
  * }} input
  */
-async function runCaseInFreshDatabase({ config, spec, schemaFiles, seedFiles }) {
+async function runCaseInFreshDatabase({ config, spec, dacpac, schemaFiles, seedFiles, onLog }) {
   if (!config.connection.createDatabase) {
     throw new SqlcaseError(
       `${spec.id}: isolation: database は connection.createDatabase: false では使えません`,
@@ -201,6 +216,9 @@ async function runCaseInFreshDatabase({ config, spec, schemaFiles, seedFiles }) 
   try {
     await dropDatabase(masterPool, dbName);
     await masterPool.request().batch(`CREATE DATABASE ${quoteIdent(dbName)}`);
+    if (dacpac) {
+      await publishDacpac(config, { database: dbName, dacpac, onLog });
+    }
     casePool = await connectPool(config, dbName, {
       requestTimeout: spec.timeoutMs,
       waitTimeoutMs: caseConnectWait(config),
