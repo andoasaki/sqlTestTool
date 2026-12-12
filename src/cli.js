@@ -17,7 +17,7 @@ const HELP = `sqlcase ${pkg.version} - Docker 上の SQL Server で SQL をテ�
   sqlcase db shell                  コンテナ内の sqlcmd を開く
 
 run のオプション:
-  -c, --config <path>    設定ファイル（既定: ./sqlcase.config.yaml）
+  -c, --config <path>    設定ファイル（既定: ./sqlcase.config.yaml、無ければデフォルト設定）
   -f, --filter <tag>     タグで絞り込み（複数指定・カンマ区切り可）
       --bail             最初の失敗で停止
       --update           実結果を期待値として保存（レコードモード）

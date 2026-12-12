@@ -1,25 +1,36 @@
 import path from 'node:path';
 import process from 'node:process';
 import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
 import { SqlcaseError, isPlainObject, normalizeEncoding, parseDotEnv, readTextFile } from './util.js';
 
 const ENV_PATTERN = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
 const DEFAULT_CONFIG_NAME = 'sqlcase.config.yaml';
+const BUNDLED_COMPOSE_FILE = fileURLToPath(new URL('../compose.yaml', import.meta.url));
 
 /**
- * `.env` を process.env に読み込みます（既存の環境変数は上書きしません）。
+ * `.env.local` と `.env` を process.env に読み込みます（既存の環境変数は上書きしません）。
+ * `.env.local` を先に読むため、Next.js と同じく `.env.local` が優先されます。
  * @param {string} dir
  */
 export function loadDotEnv(dir) {
-  const file = path.join(dir, '.env');
+  for (const name of ['.env.local', '.env']) {
+    loadDotEnvFile(path.join(dir, name));
+  }
+}
+
+/**
+ * @param {string} file
+ */
+function loadDotEnvFile(file) {
   if (!existsSync(file)) return;
 
   if (typeof process.loadEnvFile === 'function') {
     try {
       process.loadEnvFile(file);
     } catch (error) {
-      throw new SqlcaseError(`.env を読み込めません: ${file}`, { cause: error });
+      throw new SqlcaseError(`環境変数ファイル ${file} を読み込めません`, { cause: error });
     }
     return;
   }
@@ -47,29 +58,32 @@ export async function loadConfig(options = {}) {
   loadDotEnv(cwd);
 
   const configPath = resolveConfigPath(cwd, options.configPath);
-  if (!existsSync(configPath)) {
-    throw new SqlcaseError(`設定ファイルが見つかりません: ${configPath}`, {
-      hint:
-        options.configPath === undefined && !process.env.SQLCASE_CONFIG
-          ? 'カレントディレクトリに sqlcase.config.yaml を置くか、--config で指定してください。'
-          : undefined,
-    });
+  const configExists = existsSync(configPath);
+  const explicitConfig =
+    options.configPath !== undefined ||
+    (process.env.SQLCASE_CONFIG !== undefined && process.env.SQLCASE_CONFIG !== '');
+  if (!configExists && explicitConfig) {
+    throw new SqlcaseError(`設定ファイルが見つかりません: ${configPath}`);
   }
 
   // 設定ファイルと同じ場所に .env がある場合はそちらも読みます。
   const configDir = path.dirname(configPath);
   if (configDir !== cwd) loadDotEnv(configDir);
 
-  const text = await readTextFile(configPath);
+  // 設定ファイルが無い場合はデフォルト設定で解決します（カスタマイズ項目があるときだけ
+  // sqlcase.config.yaml を置く想定。明示指定したのに無い場合は上でエラーにします）。
   /** @type {unknown} */
-  let parsed;
-  try {
-    parsed = YAML.parse(text);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new SqlcaseError(`設定ファイルの YAML を解析できません: ${configPath}\n${message}`, {
-      cause: error,
-    });
+  let parsed = {};
+  if (configExists) {
+    const text = await readTextFile(configPath);
+    try {
+      parsed = YAML.parse(text);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new SqlcaseError(`設定ファイルの YAML を解析できません: ${configPath}\n${message}`, {
+        cause: error,
+      });
+    }
   }
 
   const raw = expandEnvDeep(parsed ?? {}, '');
@@ -79,14 +93,15 @@ export async function loadConfig(options = {}) {
 
   const dockerRaw = asObject(raw.docker, 'docker');
   const docker = {
-    composeFile: resolveFrom(
-      configDir,
-      asString(dockerRaw.composeFile, 'docker.composeFile', './compose.yaml'),
-    ),
+    composeFile: resolveComposeFile(configDir, dockerRaw.composeFile, configExists),
     service: asString(dockerRaw.service, 'docker.service', 'sqlserver'),
-    image: asString(dockerRaw.image, 'docker.image', 'mcr.microsoft.com/mssql/server:2022-latest'),
-    platform: asString(dockerRaw.platform, 'docker.platform', 'linux/amd64'),
-    pid: asString(dockerRaw.pid, 'docker.pid', 'Developer'),
+    image: asString(
+      dockerRaw.image,
+      'docker.image',
+      envOr('SQLCASE_IMAGE', 'mcr.microsoft.com/mssql/server:2022-latest'),
+    ),
+    platform: asString(dockerRaw.platform, 'docker.platform', envOr('SQLCASE_PLATFORM', 'linux/amd64')),
+    pid: asString(dockerRaw.pid, 'docker.pid', envOr('SQLCASE_MSSQL_PID', 'Developer')),
     autoStart: asBoolean(dockerRaw.autoStart, 'docker.autoStart', true),
     waitTimeoutMs: asPositiveNumber(dockerRaw.waitTimeoutMs, 'docker.waitTimeoutMs', 180_000),
   };
@@ -94,11 +109,15 @@ export async function loadConfig(options = {}) {
   const connectionRaw = asObject(raw.connection, 'connection');
   const optionsRaw = asObject(connectionRaw.options, 'connection.options');
   const connection = {
-    server: asString(connectionRaw.server, 'connection.server', 'localhost'),
-    port: asPort(connectionRaw.port, 'connection.port', 1433),
-    user: asString(connectionRaw.user, 'connection.user', 'sa'),
-    password: asString(connectionRaw.password, 'connection.password', ''),
-    database: asString(connectionRaw.database, 'connection.database', 'sqlcase_work'),
+    server: asString(connectionRaw.server, 'connection.server', envOr('SQLCASE_SERVER', 'localhost')),
+    port: asPort(connectionRaw.port, 'connection.port', envPort()),
+    user: asString(connectionRaw.user, 'connection.user', envOr('SQLCASE_USER', 'sa')),
+    password: asString(
+      connectionRaw.password,
+      'connection.password',
+      envOr('SQLCASE_SA_PASSWORD', ''),
+    ),
+    database: asString(connectionRaw.database, 'connection.database', envOr('SQLCASE_DB', 'sqlcase_work')),
     createDatabase: asBoolean(connectionRaw.createDatabase, 'connection.createDatabase', true),
     options: {
       encrypt: asBoolean(optionsRaw.encrypt, 'connection.options.encrypt', true),
@@ -112,7 +131,7 @@ export async function loadConfig(options = {}) {
 
   if (!connection.password) {
     throw new SqlcaseError('connection.password が空です', {
-      hint: '.env の SQLCASE_SA_PASSWORD を設定してください。',
+      hint: '.env.local（または .env）の SQLCASE_SA_PASSWORD を設定してください。',
     });
   }
 
@@ -238,6 +257,50 @@ function resolveFrom(configDir, value) {
 }
 
 /**
+ * compose ファイルを解決します。
+ * 優先順位: 明示指定 > 設定階層の compose.yaml（設定ファイルがある場合のみ）> 同梱。
+ * 設定ファイルが無い場合（隠蔽モード）は同梱を常に使い、プロジェクト側の
+ * compose.yaml（Next.js アプリ用のものなど）を誤って拾わないようにします。
+ * @param {string} configDir
+ * @param {unknown} specified
+ * @param {boolean} configExists
+ * @returns {string}
+ */
+function resolveComposeFile(configDir, specified, configExists) {
+  if (specified !== undefined && specified !== null) {
+    return resolveFrom(configDir, asString(specified, 'docker.composeFile', './compose.yaml'));
+  }
+  if (!configExists) return BUNDLED_COMPOSE_FILE;
+  const local = path.join(configDir, 'compose.yaml');
+  return existsSync(local) ? local : BUNDLED_COMPOSE_FILE;
+}
+
+/**
+ * 環境変数が設定されていればその値、無ければ fallback を返します。
+ * @param {string} name
+ * @param {string} fallback
+ * @returns {string}
+ */
+function envOr(name, fallback) {
+  const value = process.env[name];
+  return value === undefined || value === '' ? fallback : value;
+}
+
+/**
+ * 接続ポートの既定値（環境変数 SQLCASE_PORT があればそれ）。
+ * @returns {number}
+ */
+function envPort() {
+  const raw = process.env.SQLCASE_PORT;
+  if (raw === undefined || raw === '') return 14333;
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < 1 || num > 65_535) {
+    throw new SqlcaseError(`環境変数 SQLCASE_PORT が不正です: ${raw}（1〜65535 の整数）`);
+  }
+  return num;
+}
+
+/**
  * @param {unknown} value
  * @param {string} location
  * @param {string} configDir
@@ -357,7 +420,7 @@ function expandEnvString(value, location) {
     if (Object.hasOwn(process.env, name)) return process.env[name] ?? '';
     if (fallback !== undefined) return fallback;
     throw new SqlcaseError(`環境変数 ${name} が未設定です${location ? `（${location}）` : ''}`, {
-      hint: `.env に ${name}=... を追加するか、シェルで export してください。`,
+      hint: `.env.local に ${name}=... を追加するか、シェルで export してください。`,
     });
   });
 }

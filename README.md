@@ -70,7 +70,55 @@ sqlTestTool/
 └─ tests/                    ユニットテスト（node --test）
 ```
 
+## Next.js プロジェクトへの導入
+
+公開せず相対パスでインストールする想定の手順です。
+
+```bash
+# Next.js プロジェクトのルートで実行（sqlTestTool は兄弟ディレクトリにある前提）
+npm install --save-dev file:../sqlTestTool
+```
+
+プロジェクト側に置くものは次のとおりです（設定ファイルは任意です）。
+
+```
+next-app/
+├─ .env.local            # SQLCASE_* を追記（既存ファイルに相乗りで可）
+├─ db/schema/ , db/seed/
+├─ cases/<suite>/<case>/
+└─ package.json
+```
+
+`.env.local` の記入例:
+
+```ini
+SQLCASE_SA_PASSWORD="Str0ng!Passw0rd#2026"
+SQLCASE_PORT=14333
+```
+
+`package.json` の scripts 例:
+
+```json
+{
+  "scripts": {
+    "test:sql": "sqlcase run",
+    "sql:up": "sqlcase up",
+    "sql:down": "sqlcase down"
+  }
+}
+```
+
+補足:
+
+- 設定ファイルが無ければ環境変数とコードの既定値で動作します（パスは `./db/schema` / `./db/seed` / `./cases`）。パス変更・文字コード・比較の既定値など、環境変数で済まない項目があるときだけ `sqlcase.config.yaml` を作ります（`docker.composeFile` を書かなくても同梱の compose が使われます）
+- 環境変数は `.env.local` → `.env` の順に読みます（Next.js と同じ優先順位）。`sqlcase` は CLI として単体で動くため、Next.js のサーバープロセス経由では読み込まれません
+- compose のカスタマイズは環境変数（`SQLCASE_IMAGE` / `SQLCASE_PLATFORM` / `SQLCASE_MSSQL_PID` / `SQLCASE_PORT` / `SQLCASE_SA_PASSWORD`）の注入のみです。service 定義などを変えたい場合は `sqlcase.config.yaml` の `docker.composeFile` で自前の compose を指定してください
+- このツールはアプリコードから import しません（CLI 専用）。`NEXT_PUBLIC_` 変数に入れないでください
+- 兄弟ディレクトリ配置が前提のため、`file:../sqlTestTool` をコミットすると、他マシン / CI でも同じレイアウトが必要です
+
 ## 設定（`sqlcase.config.yaml`）
+
+ファイル自体は任意です。無ければ環境変数とコードの既定値で解決します（パスは `./db/schema` / `./db/seed` / `./cases`、compose は同梱のもの）。
 
 ```yaml
 docker:
@@ -130,7 +178,7 @@ defaults:
   tolerance: 0
 ```
 
-- 値の中の `${VAR}` / `${VAR:-default}` は環境変数（`.env` を含む）で展開されます
+- 値の中の `${VAR}` / `${VAR:-default}` は環境変数（`.env.local` / `.env` を含む）で展開されます
 - パスは**設定ファイルの場所**を基準に解決されます
 - `paths.dacpac` / `paths.schema` / `paths.seed` は、ファイルやディレクトリが無ければそのステップをスキップします（`null` で明示的に無効化）
 - `files.sqlEncoding` は SQL ファイルの文字コードです（下記「文字コード」を参照）
@@ -376,7 +424,7 @@ sqlcase db shell                  コンテナ内の sqlcmd を開く
 
 | オプション | 説明 |
 |---|---|
-| `-c, --config <path>` | 設定ファイル（既定 `./sqlcase.config.yaml`） |
+| `-c, --config <path>` | 設定ファイル（既定 `./sqlcase.config.yaml`、無ければデフォルト設定） |
 | `-f, --filter <tag>` | タグで絞り込み（複数指定・カンマ区切り可） |
 | `--bail` | 最初の失敗で停止 |
 | `--update` | 実結果を期待値として保存 |
@@ -458,7 +506,7 @@ npm test        # node --test（ユニットテスト）
 
 **`SQL Server にログインできませんでした`**
 
-`.env` の `SQLCASE_SA_PASSWORD` と、既に起動しているコンテナの `MSSQL_SA_PASSWORD` が一致しているか確認してください。パスワードを変えた場合は一度ボリュームを消す必要があります。
+`.env.local`（または `.env`）の `SQLCASE_SA_PASSWORD` と、既に起動しているコンテナの `MSSQL_SA_PASSWORD` が一致しているか確認してください。パスワードを変えた場合は一度ボリュームを消す必要があります。
 
 ```bash
 docker compose down -v

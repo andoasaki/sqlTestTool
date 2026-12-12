@@ -418,7 +418,7 @@ function describeConnectionFailure(error, config, database) {
       {
         cause: error,
         hint:
-          '.env の SQLCASE_SA_PASSWORD が compose.yaml の MSSQL_SA_PASSWORD と一致しているか確認してください。' +
+          '.env.local（または .env）の SQLCASE_SA_PASSWORD が compose.yaml の MSSQL_SA_PASSWORD と一致しているか確認してください。' +
           'パスワードを変更した場合は `docker compose down -v` でボリュームを削除してから再起動してください。',
       },
     );

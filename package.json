@@ -7,6 +7,10 @@
   "bin": {
     "sqlcase": "./src/cli.js"
   },
+  "files": [
+    "src",
+    "compose.yaml"
+  ],
   "engines": {
     "node": ">=22"
   },
