@@ -27,6 +27,11 @@ import { publishDacpac } from '../dacpac.js';
  */
 
 /**
+ * node-mssql の `info` イベントで渡されるメッセージ（PRINT 等）。
+ * @typedef {{ message?: string, lineNumber?: number }} SqlInfoMessage
+ */
+
+/**
  * ディレクトリ内の `*.sql` をファイル名順に読み、GO で分割します。
  * ディレクトリが無い場合や `null` の場合は空配列を返します（そのステップはスキップ）。
  *
@@ -148,7 +153,7 @@ export async function runCase({ config, spec, dacpac, schemaFiles, seedFiles, on
   });
 
   try {
-    return await runCaseInTransaction({ pool, spec });
+    return await runCaseInTransaction({ pool, spec, onLog });
   } finally {
     await safeClose(pool);
   }
@@ -162,9 +167,9 @@ function caseConnectWait(config) {
 }
 
 /**
- * @param {{ pool: import('mssql').ConnectionPool, spec: CaseSpec }} input
+ * @param {{ pool: import('mssql').ConnectionPool, spec: CaseSpec, onLog?: (message: string) => void }} input
  */
-async function runCaseInTransaction({ pool, spec }) {
+async function runCaseInTransaction({ pool, spec, onLog }) {
   const started = performance.now();
   const transaction = new sql.Transaction(pool);
 
@@ -177,6 +182,7 @@ async function runCaseInTransaction({ pool, spec }) {
   try {
     for (const statement of spec.session) {
       const request = transaction.request();
+      forwardInfo(request, { onLog });
       try {
         await request.batch(statement);
       } catch (error) {
@@ -185,10 +191,10 @@ async function runCaseInTransaction({ pool, spec }) {
     }
 
     if (spec.setupSql && spec.setupPath) {
-      await applyBatches(transaction, splitBatches(spec.setupSql), { file: spec.setupPath });
+      await applyBatches(transaction, splitBatches(spec.setupSql), { file: spec.setupPath, onLog });
     }
 
-    const { recordset, columns } = await executeQuery(transaction, spec);
+    const { recordset, columns } = await executeQuery(transaction, spec, { onLog });
     const normalized = normalizeRecordset(recordset, columns, { exclude: spec.compare.exclude });
 
     return {
@@ -246,14 +252,15 @@ async function runCaseInFreshDatabase({ config, spec, dacpac, schemaFiles, seedF
 
     for (const statement of spec.session) {
       const request = casePool.request();
+      forwardInfo(request, { onLog });
       await request.batch(statement);
     }
 
     if (spec.setupSql && spec.setupPath) {
-      await applyBatches(casePool, splitBatches(spec.setupSql), { file: spec.setupPath });
+      await applyBatches(casePool, splitBatches(spec.setupSql), { file: spec.setupPath, onLog });
     }
 
-    const { recordset, columns } = await executeQuery(casePool, spec);
+    const { recordset, columns } = await executeQuery(casePool, spec, { onLog });
     const normalized = normalizeRecordset(recordset, columns, { exclude: spec.compare.exclude });
 
     return {
@@ -273,9 +280,11 @@ async function runCaseInFreshDatabase({ config, spec, dacpac, schemaFiles, seedF
 /**
  * @param {import('mssql').ConnectionPool | import('mssql').Transaction} target
  * @param {CaseSpec} spec
+ * @param {{ onLog?: (message: string) => void }} [options]
  */
-async function executeQuery(target, spec) {
+async function executeQuery(target, spec, options = {}) {
   const request = target.request();
+  forwardInfo(request, { file: spec.queryPath, startLine: 1, onLog: options.onLog });
 
   for (const param of spec.params) {
     if (param.type) request.input(param.name, param.type, param.value);
@@ -329,6 +338,7 @@ export async function applySqlFiles(target, files, options = {}) {
 async function applyBatches(target, batches, options) {
   for (const batch of batches) {
     const request = target.request();
+    forwardInfo(request, { file: options.file, startLine: batch.startLine, onLog: options.onLog });
     try {
       await request.batch(batch.sql);
     } catch (error) {
@@ -340,6 +350,43 @@ async function applyBatches(target, batches, options) {
       );
     }
   }
+}
+
+/**
+ * PRINT 等の info メッセージをログへ転送します。
+ * `onLog` が無ければ標準エラー出力に直接書きます（呼び出し側で stderr に流す想定）。
+ * @param {import('mssql').Request} request
+ * @param {{ file?: string, startLine?: number, onLog?: (message: string) => void }} [options]
+ */
+function forwardInfo(request, options = {}) {
+  request.on('info', (/** @type {SqlInfoMessage} */ info) => {
+    const message = typeof info?.message === 'string' ? info.message : String(info?.message ?? '');
+    if (message === '') return;
+    const text = formatInfoMessage(info, options);
+    if (options.onLog) {
+      options.onLog(text);
+    } else {
+      process.stderr.write(text.endsWith('\n') ? text : `${text}\n`);
+    }
+  });
+}
+
+/**
+ * info メッセージを `[PRINT] ファイル:行 メッセージ` 形式に整形します。
+ * ファイル情報が無い場合は位置なしで出します。
+ * @param {SqlInfoMessage} info
+ * @param {{ file?: string, startLine?: number }} [options]
+ * @returns {string}
+ */
+export function formatInfoMessage(info, options = {}) {
+  const message = typeof info?.message === 'string' ? info.message : String(info?.message ?? '');
+  if (!options.file) return `[PRINT] ${message}`;
+
+  const startLine = options.startLine ?? 1;
+  const rawLine = Number(info?.lineNumber);
+  const line = Number.isFinite(rawLine) && rawLine > 0 ? startLine + rawLine - 1 : startLine;
+  const location = `${toPosixPath(path.relative(process.cwd(), options.file))}:${line}`;
+  return `[PRINT] ${location} ${message}`;
 }
 
 /**

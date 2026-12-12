@@ -149,9 +149,16 @@ test(':on error ignore のバッチはエラー後も実行を継続する', asy
 
   const target = /** @type {any} */ ({
     request() {
+      /** @type {(info: { message: string, lineNumber: number }) => void} */
+      let infoHandler = () => {};
       return {
+        on(/** @type {string} */ event, /** @type {any} */ handler) {
+          if (event === 'info') infoHandler = handler;
+          return this;
+        },
         async batch(/** @type {string} */ sql) {
           executed.push(sql);
+          if (sql === 'GOOD') infoHandler({ message: 'from-good', lineNumber: 1 });
           if (sql === 'BAD') {
             const error = /** @type {any} */ (new Error('bad batch'));
             error.number = 50000;
@@ -180,6 +187,8 @@ test(':on error ignore のバッチはエラー後も実行を継続する', asy
   assert.deepEqual(executed, ['BAD', 'GOOD']);
   assert.match(logs[0], /:on error ignore/);
   assert.match(logs[0], /bad batch/);
+  // PRINT 相当の info メッセージは位置付きでログへ転送される
+  assert.match(logs[1], /^\[PRINT\] schema\.sql:2 from-good$/);
 });
 
 test('sqlcmd.enabled: false なら前処理しない', async (t) => {

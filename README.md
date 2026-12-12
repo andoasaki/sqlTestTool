@@ -404,6 +404,8 @@ files:
    - `ROLLBACK`（DB は元の状態に戻る）
 4. レポートを出力し、失敗があれば終了コード 1
 
+SQL 内の `PRINT`（および情報レベルの `RAISERROR`）は、破棄せず `[PRINT] ファイル:行 メッセージ` の形式で標準エラー出力に転送されます（`--reporter json` の標準出力には混ざりません）。
+
 `isolation: database` を指定したケースは、ケース専用の DB を作成 → dacpac / schema / seed を同じ順に適用 → 実行 → DB を削除します。`COMMIT` する SQL や DDL をテストする場合に使います（`connection.createDatabase: false` では使えません）。
 
 `GO` はクライアント側の区切りなので、**schema / seed / setup** に含まれる `GO` はツールが分割して順に実行します（`GO 3` の繰り返し指定は未対応）。`db/schema` の sqlcmd 構文（`:setvar` / `$(NAME)` / `:on error`）は、`GO` で分割する前に展開されます。
